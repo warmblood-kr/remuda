@@ -34,12 +34,14 @@ use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Instant;
 
-#[cfg(test)]
+#[cfg(any(test, unix))]
 use std::sync::mpsc::Receiver;
 /// Bounds every test barrier wait, so a regression fails instead of hanging (#651).
 #[cfg(test)]
 const TEST_BARRIER_PATIENCE: std::time::Duration = std::time::Duration::from_secs(30);
 
+#[cfg(unix)]
+mod reload;
 pub(crate) mod timers;
 
 // `Response::Error` remains a plain string on the wire. This reserved control
@@ -249,7 +251,7 @@ enum JobKind {
     Inbox {
         request: InboxRequest,
         caller: CallerContext,
-        _permit: InboxPermit,
+        _permit: QueuePermit,
     },
     RenderSessionView {
         sessions: Vec<remuda_core::SessionSummary>,
@@ -257,16 +259,23 @@ enum JobKind {
         _permit: RenderViewPermit,
     },
     StopModules,
+    #[cfg(unix)]
+    HoldForReload {
+        decision: Receiver<Sender<()>>,
+        result: Sender<Result<(), Vec<String>>>,
+    },
     RunSchedules {
         now: f64,
     },
     HttpComplete {
         id: u64,
         result: Result<crate::connection::http::HttpResponse, String>,
+        _permit: QueuePermit,
     },
     PeerCertificateComplete {
         id: u64,
         result: Result<crate::connection::http::PeerCertificate, String>,
+        _permit: QueuePermit,
     },
     SessionOutput(SessionOutputNotifier),
     SessionOutputFlush(SessionOutputNotifier),
@@ -287,9 +296,16 @@ enum JobKind {
 
 const MAX_INBOX_JOBS: usize = 32;
 
-struct InboxPermit(Arc<AtomicUsize>);
+struct QueuePermit(Arc<AtomicUsize>);
 
-impl Drop for InboxPermit {
+impl QueuePermit {
+    fn tracked(count: &Arc<AtomicUsize>) -> Self {
+        count.fetch_add(1, Ordering::AcqRel);
+        Self(Arc::clone(count))
+    }
+}
+
+impl Drop for QueuePermit {
     fn drop(&mut self) {
         self.0.fetch_sub(1, Ordering::Release);
     }
@@ -447,6 +463,9 @@ fn deliver_session_output(lua: &Lua, notifier: &SessionOutputNotifier, version: 
 pub struct Image {
     jobs: Sender<Job>,
     inbox_jobs: Arc<AtomicUsize>,
+    http_callbacks: Arc<AtomicUsize>,
+    #[cfg(unix)]
+    reload_admission: Arc<Mutex<bool>>,
     pub(crate) workspace_events: crate::workspace::events::Feed,
     user_config: Arc<Mutex<Option<Result<(), String>>>>,
     pending: crate::daemon::pending::PendingReplies,
@@ -483,6 +502,9 @@ impl Image {
         let image = Self {
             jobs,
             inbox_jobs: Arc::new(AtomicUsize::new(0)),
+            http_callbacks: Arc::new(AtomicUsize::new(0)),
+            #[cfg(unix)]
+            reload_admission: Arc::new(Mutex::new(false)),
             workspace_events: Default::default(),
             user_config: Arc::new(Mutex::new(None)),
             pending: crate::daemon::pending::PendingReplies::default(),
@@ -547,36 +569,24 @@ impl Image {
                 match received {
                     Ok(job) => {
                         printed.borrow_mut().clear();
+                        #[cfg(unix)]
+                        if let JobKind::HoldForReload { decision, result } = job.kind {
+                            if reload::hold_for_reload(
+                                &lua, &budget, &handle, &ready, decision, result,
+                            ) {
+                                break;
+                            }
+                            continue;
+                        }
                         #[cfg(test)]
                         let stop_image = matches!(job.kind, JobKind::StopImage);
                         #[cfg(not(test))]
                         let stop_image = false;
                         let answer =
                             process_job(&lua, &budget, &handle, &printed, &ready, &job, &caller);
-                        // A caller that gave up and dropped its receiver is not
-                        // an error: `remuda -e` can be Ctrl-C'd mid-evaluation,
-                        // and the work still ran.
-                        if let Some(reply) = job.reply {
-                            if let Err(std::sync::mpsc::SendError(Ok(value))) = reply.send(answer) {
-                                if let Some(id) = handle.pending.pending_id(&value) {
-                                    handle.pending.abandon(id);
-                                }
-                            }
-                        }
+                        answer_job(&handle, job.reply, answer);
                         if !stop_image {
-                            #[cfg(test)]
-                            if matches!(job.kind, JobKind::FireTimers) {
-                                run_due_timers_at(
-                                    &lua,
-                                    &budget,
-                                    &timers,
-                                    Instant::now() + std::time::Duration::from_secs(86_401),
-                                );
-                            } else {
-                                run_due_timers(&lua, &budget, &timers);
-                            }
-                            #[cfg(not(test))]
-                            run_due_timers(&lua, &budget, &timers);
+                            run_timers_after_job(&lua, &budget, &timers, &job.kind);
                         }
                         if stop_image {
                             break;
@@ -823,9 +833,14 @@ impl Image {
         request: crate::connection::http::HttpRequest,
     ) -> crate::connection::http::HttpTask {
         let jobs = self.jobs.clone();
+        let permit = QueuePermit::tracked(&self.http_callbacks);
         self.http.start(request, move |id, result| {
             let _ = jobs.send(Job {
-                kind: JobKind::HttpComplete { id, result },
+                kind: JobKind::HttpComplete {
+                    id,
+                    result,
+                    _permit: permit,
+                },
                 reply: None,
             });
         })
@@ -836,10 +851,15 @@ impl Image {
         request: crate::connection::http::HttpRequest,
     ) -> crate::connection::http::HttpTask {
         let jobs = self.jobs.clone();
+        let permit = QueuePermit::tracked(&self.http_callbacks);
         self.http
             .start_peer_certificate(request, move |id, result| {
                 let _ = jobs.send(Job {
-                    kind: JobKind::PeerCertificateComplete { id, result },
+                    kind: JobKind::PeerCertificateComplete {
+                        id,
+                        result,
+                        _permit: permit,
+                    },
                     reply: None,
                 });
             })
@@ -855,7 +875,12 @@ impl Image {
     /// between calls — a `-e`, a script and a REPL line are all doors into one
     /// interpreter, and a variable set by any of them outlives the call.
     pub fn eval(&self, code: &str, name: Option<&str>) -> Result<String, String> {
-        self.submit(code, name)?
+        let answer = {
+            #[cfg(unix)]
+            let _admission = self.admit_request()?;
+            self.submit(code, name)?
+        };
+        answer
             .recv()
             .map_err(|_| "the image stopped without answering".to_string())?
     }
@@ -866,6 +891,8 @@ impl Image {
         name: Option<&str>,
         caller: CallerContext,
     ) -> Result<String, String> {
+        #[cfg(unix)]
+        let admission = self.admit_request()?;
         let dispatch = Trace::from_chunk(name).map(|trace| {
             trace.event("lua_queued");
             Arc::new(Dispatch::new(trace, Instant::now() + DISPATCH_BUDGET))
@@ -889,6 +916,8 @@ impl Image {
                     "the image is not running".to_string()
                 }
             })?;
+        #[cfg(unix)]
+        drop(admission);
         if let Some(dispatch) = dispatch {
             return match answer.recv_timeout(dispatch.remaining()) {
                 Ok(result) => result,
@@ -985,6 +1014,8 @@ impl Image {
     }
 
     fn submit_inbox(&self, request: InboxRequest, caller: CallerContext) -> Result<String, String> {
+        #[cfg(unix)]
+        let admission = self.admit_request()?;
         self.inbox_jobs
             .try_update(Ordering::AcqRel, Ordering::Acquire, |count| {
                 (count < MAX_INBOX_JOBS).then_some(count + 1)
@@ -996,11 +1027,13 @@ impl Image {
                 kind: JobKind::Inbox {
                     request,
                     caller,
-                    _permit: InboxPermit(Arc::clone(&self.inbox_jobs)),
+                    _permit: QueuePermit(Arc::clone(&self.inbox_jobs)),
                 },
                 reply: Some(reply),
             })
             .map_err(|_| "the image is not running".to_owned())?;
+        #[cfg(unix)]
+        drop(admission);
         answer
             .recv()
             .map_err(|_| "the image stopped without answering".to_owned())?
@@ -1012,6 +1045,8 @@ impl Image {
         sessions: Vec<remuda_core::SessionSummary>,
         width: u16,
     ) -> Result<String, String> {
+        #[cfg(unix)]
+        let admission = self.admit_request()?;
         RENDER_VIEW_BUSY
             .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
             .map_err(|_| "session view renderer busy".to_owned())?;
@@ -1027,6 +1062,8 @@ impl Image {
                 reply: Some(reply),
             })
             .map_err(|_| "the image is not running".to_owned())?;
+        #[cfg(unix)]
+        drop(admission);
         answer
             .recv_timeout(std::time::Duration::from_secs(2))
             .map_err(|_| "session view renderer timed out".to_owned())?
@@ -1048,6 +1085,44 @@ impl Image {
             let _ = answer.recv_timeout(STOP_TIMEOUT);
         }
     }
+}
+
+pub(crate) const REAP_PROCESSES: &str =
+    "for _, id in ipairs(remuda.processes()) do remuda._process_killpg(id) end";
+
+// The work may finish after its caller leaves. Keep no deferred reply that
+// nobody will collect.
+fn answer_job(
+    image: &Image,
+    reply: Option<Sender<Result<String, String>>>,
+    answer: Result<String, String>,
+) {
+    if let Some(reply) = reply {
+        if let Err(std::sync::mpsc::SendError(Ok(value))) = reply.send(answer) {
+            if let Some(id) = image.pending.pending_id(&value) {
+                image.pending.abandon(id);
+            }
+        }
+    }
+}
+
+fn run_timers_after_job(
+    lua: &Lua,
+    budget: &LuaExecutionBudget,
+    timers: &timers::SharedTimerService,
+    _job: &JobKind,
+) {
+    #[cfg(test)]
+    if matches!(_job, JobKind::FireTimers) {
+        run_due_timers_at(
+            lua,
+            budget,
+            timers,
+            Instant::now() + std::time::Duration::from_secs(86_401),
+        );
+        return;
+    }
+    run_due_timers(lua, budget, timers);
 }
 
 #[allow(
@@ -1141,18 +1216,20 @@ fn process_job(
                 *caller.borrow_mut() = CallerContext::default();
                 budget.run(lua, || script::stop_modules(lua).map(|()| String::new()))
             }
+            #[cfg(unix)]
+            JobKind::HoldForReload { .. } => unreachable!("handled by the worker loop"),
             JobKind::RunSchedules { now } => {
                 *caller.borrow_mut() = CallerContext::default();
                 run_due_schedules(lua, budget, *now)
             }
-            JobKind::HttpComplete { id, result } => {
+            JobKind::HttpComplete { id, result, .. } => {
                 *caller.borrow_mut() = CallerContext::default();
                 if let Err(error) = budget.run(lua, || deliver_http(lua, *id, result.clone())) {
                     eprintln!("remuda: HTTP callback delivery failed: {error}");
                 }
                 Ok(String::new())
             }
-            JobKind::PeerCertificateComplete { id, result } => {
+            JobKind::PeerCertificateComplete { id, result, .. } => {
                 *caller.borrow_mut() = CallerContext::default();
                 if let Err(error) =
                     budget.run(lua, || deliver_peer_certificate(lua, *id, result.clone()))
@@ -2079,6 +2156,92 @@ mod tests {
             image.eval("return pending_caller", None).unwrap(),
             "unknown:nil"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn reload_hold_refuses_requests_and_releases_queued_work_only_on_rollback() {
+        use super::reload::RELOAD_ADMISSION_CLOSED;
+        use std::sync::{mpsc::RecvTimeoutError, Arc};
+        use std::time::Duration;
+
+        let directory = tempfile::tempdir().unwrap();
+        let image = Image::spawn(
+            &directory.path().join("image.sock"),
+            Arc::new(remuda_core::Registry::new()),
+            Arc::new(crate::script::tick::Counters::default()),
+        );
+        assert_eq!(
+            image.hold_for_reload().err().unwrap(),
+            vec!["mods: daemon configuration is still loading"]
+        );
+        image.finish_user_config(Ok(()));
+        let hold = image.hold_for_reload().unwrap();
+        let deferred = image.submit("end_state = 'after rollback'", None).unwrap();
+        assert!(matches!(
+            deferred.recv_timeout(Duration::from_millis(100)),
+            Err(RecvTimeoutError::Timeout)
+        ));
+        assert_eq!(
+            image.eval_request("end_state = 'late request'", None, CallerContext::default()),
+            Err(RELOAD_ADMISSION_CLOSED.into())
+        );
+        assert_eq!(
+            image.eval("end_state = 'late peer request'", None),
+            Err(RELOAD_ADMISSION_CLOSED.into())
+        );
+        drop(hold);
+        deferred
+            .recv_timeout(Duration::from_secs(2))
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            image.eval("return end_state", None).unwrap(),
+            "after rollback"
+        );
+
+        let hold = image.hold_for_reload().unwrap();
+        let superseded = image
+            .submit("error('retired image ran a queued job')", None)
+            .unwrap();
+        hold.retire();
+        assert!(matches!(
+            superseded.recv_timeout(Duration::from_secs(2)),
+            Err(RecvTimeoutError::Disconnected)
+        ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn reload_hold_defers_when_an_extension_caller_is_waiting() {
+        use std::sync::Arc;
+
+        let directory = tempfile::tempdir().unwrap();
+        let image = Image::spawn(
+            &directory.path().join("image.sock"),
+            Arc::new(remuda_core::Registry::new()),
+            Arc::new(crate::script::tick::Counters::default()),
+        );
+        image.finish_user_config(Ok(()));
+        let marker = image
+            .eval_request(
+                "return remuda.pending({timeout=30})",
+                None,
+                CallerContext::default(),
+            )
+            .unwrap();
+        let pending = image.pending_replies();
+        assert_eq!(
+            image.hold_for_reload().err().unwrap(),
+            vec!["mods: an extension command has a pending reply"]
+        );
+        assert_eq!(
+            image.eval("return 'still serving'", None).unwrap(),
+            "still serving"
+        );
+        pending.abandon(pending.pending_id(&marker).unwrap());
+        drop(image.hold_for_reload().unwrap());
+        image.stop_for_test();
     }
 
     #[test]

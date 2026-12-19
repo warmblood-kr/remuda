@@ -503,6 +503,12 @@ pub enum Request {
         binary: String,
         check: bool,
     },
+    /// Local-only handover that requires the Lua image to stop admitting work
+    /// at its readiness check. Older daemons reject this distinct request.
+    ReloadQuiescent {
+        binary: String,
+        check: bool,
+    },
     /// How the daemon published its socket, as [`Response::Value`]: `staged`,
     /// or `legacy: <reason>` when it fell back or the operator chose it.
     SocketPublication,

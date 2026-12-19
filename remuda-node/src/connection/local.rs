@@ -476,9 +476,11 @@ pub fn request(path: &Path, request: &Request) -> std::io::Result<Response> {
         // remuda.pending; leave five seconds for delivery and scheduling.
         Request::Eval { .. } => Duration::from_secs(305),
         // The candidate has 30 s to report ready, plus 2 s to exit.
-        Request::Reload { check: true, .. } => Duration::from_secs(45),
+        Request::Reload { check: true, .. } | Request::ReloadQuiescent { check: true, .. } => {
+            Duration::from_secs(45)
+        }
         // A reload adds a 10 s drain and 30 s for the candidate to serve.
-        Request::Reload { .. } => Duration::from_secs(90),
+        Request::Reload { .. } | Request::ReloadQuiescent { .. } => Duration::from_secs(90),
         // Shutdown acknowledges after session cleanup and process reaping.
         Request::Shutdown { .. } => Duration::from_secs(20),
         // Hosted creation may wait 10 s for name retirement and 10 s for publication.
