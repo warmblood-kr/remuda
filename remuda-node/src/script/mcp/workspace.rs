@@ -1,7 +1,10 @@
 //! Inbound workspace adapter for a trusted MCP launcher.
 mod operations;
 mod profile;
+mod publication;
 mod tools;
+
+pub use publication::{PublicationPolicy, PUBLICATION_POLICY_ENV};
 
 use super::{handle_protocol, ok_reply, serve_bounded, tool_error, tool_text};
 use profile::Profile;
@@ -22,7 +25,8 @@ pub fn publish_config_path() -> Option<PathBuf> {
 }
 
 pub fn serve(socket: &Path, settings: &Path) -> io::Result<()> {
-    let profile = Profile::load(settings)?;
+    let mut profile = Profile::load(settings)?;
+    profile.publication = PublicationPolicy::from_env()?;
     serve_bounded(|line| {
         handle_protocol(
             line,
