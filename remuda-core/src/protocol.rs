@@ -774,7 +774,7 @@ pub enum Response {
         live_butler: Option<String>,
     },
 
-    WorkspaceEvents(crate::workspace::events::Page),
+    WorkspaceEvents(Box<crate::workspace::events::Page>),
     BrowserDocumentPublished {
         origin: BrowserDocumentOrigin,
         outcome: BrowserDocumentOutcome,

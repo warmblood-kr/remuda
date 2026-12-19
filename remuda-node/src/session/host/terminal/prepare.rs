@@ -2,7 +2,7 @@
 use crate::session::host::terminal::strings::Strings;
 use crate::session::host::terminal::viewport::{Modes, RenderingProfile, Viewport};
 use crate::session::program_status::Tracker;
-use crate::session::pty::trace_terminal;
+use crate::session::pty::{trace_terminal, Recovery};
 use remuda_core::session::agent::{
     Cursor, MouseEncoding, MouseMode, MouseState, VersionedSnapshot,
 };
@@ -22,11 +22,11 @@ struct Queries {
     replies: VecDeque<Vec<u8>>,
     overflow: u64,
     status: Tracker,
-    needs_redraw: bool,
+    recovery: Recovery,
 }
 impl vt100::Callbacks for Queries {
     fn reset(&mut self, _: &mut vt100::Screen) {
-        self.needs_redraw = false;
+        self.recovery.reset();
         self.status = Tracker::default();
     }
 
@@ -111,6 +111,14 @@ impl Terminal {
                     &self.scrollback_total,
                 );
             });
+            if self
+                .parser
+                .callbacks()
+                .recovery
+                .restored(self.parser.screen())
+            {
+                self.parser.callbacks_mut().recovery = Recovery::Ready;
+            }
         }));
         if result.is_err() {
             eprintln!("remuda session host: parser reset during output grid={cols}x{rows} generation={next}");
@@ -147,7 +155,7 @@ impl Terminal {
             cols,
             self.history,
             Queries {
-                needs_redraw: true,
+                recovery: Recovery::Lost,
                 ..Queries::default()
             },
         );
@@ -155,7 +163,7 @@ impl Terminal {
         self.scrollback_total.store(0, Ordering::Relaxed);
     }
     pub fn needs_redraw(&self) -> bool {
-        self.parser.callbacks().needs_redraw
+        self.parser.callbacks().recovery.pending()
     }
     pub fn snapshot(&mut self, scrollback: usize) -> VersionedSnapshot {
         let viewport = self.viewport(scrollback);
@@ -310,6 +318,17 @@ mod tests {
             assert_eq!(terminal.screen().contents().lines().last(), Some("short"));
             assert_eq!(terminal.screen().cursor_position(), (23, 5));
         }
+        // An 81st column really does wrap and scroll. A subsequent absolute
+        // rewrite must clear pending wrap and remain on the bottom row.
+        feed(&mut terminal, b"\x1b[24;1H");
+        feed(&mut terminal, &[b'A'; 81]);
+        assert_eq!(terminal.screen().cursor_position(), (23, 1));
+        feed(&mut terminal, b"\x1b[24;1H\x1b[2Kshort");
+        assert_eq!(terminal.screen().cursor_position(), (23, 5));
+        assert_eq!(
+            terminal.screen().rows(0, 80).last().as_deref(),
+            Some("short")
+        );
         feed(&mut terminal, b"\x1b[?1049l");
         assert_eq!(terminal.screen().contents(), "primary");
         assert_eq!(terminal.screen().cursor_position(), (0, 7));
@@ -380,7 +399,11 @@ mod tests {
         assert!(terminal.needs_redraw());
         feed(&mut terminal, b"\x1b");
         assert!(terminal.needs_redraw());
-        feed(&mut terminal, b"c\x1b[?2004h\x1b[24;72Hrestored");
+        feed(&mut terminal, b"c");
+        assert!(terminal.needs_redraw());
+        feed(&mut terminal, b"\x1b[?2004h\x1b[24;72H");
+        assert!(terminal.needs_redraw());
+        feed(&mut terminal, b"restored");
         assert!(!terminal.needs_redraw());
         let frame = terminal.viewport(0);
         assert_eq!(frame.cells[23][71].text, "r");

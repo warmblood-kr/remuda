@@ -62,7 +62,7 @@ impl Connection {
             Self::Paired(connection) => connection.workspace_events(source, after),
         };
         match result.ok()? {
-            Response::WorkspaceEvents(page) => Some(page),
+            Response::WorkspaceEvents(page) => Some(*page),
             _ => None,
         }
     }
@@ -261,9 +261,10 @@ impl Notifications {
     fn reconcile_waits(
         &mut self,
         node: Option<String>,
-        page: Page,
+        mut page: Page,
         platform: crate::platform::WorkspacePlatform,
     ) -> bool {
+        page.active.append(&mut page.sign_in);
         self.cursors.insert(node.clone(), page.cursor);
         self.observed.insert(node.clone(), Instant::now());
         let next: HashSet<_> = page.active.iter().map(|event| event.id.clone()).collect();
@@ -701,6 +702,10 @@ pub(crate) fn title(kind: &Kind) -> String {
             reason: AttentionReason::Question,
             ..
         } => "Response needed",
+        Kind::SessionAttention {
+            reason: AttentionReason::CodexSignIn,
+            ..
+        } => "Codex sign-in expired · Sign in again",
         Kind::AutoReviewDenied { .. } => "Automatic approval denied",
         Kind::ChatReply { sender, .. } if !sender.is_empty() => {
             return format!("New chat reply · {sender}");
