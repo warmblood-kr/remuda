@@ -2287,8 +2287,15 @@ fn handle_request(
                 return reply(&stream, &Response::error(reason));
             };
             let (response, replaced) = reload(image, sessions, &listener_task, &binary, check);
-            reply(&stream, &response)?;
+            let answered = reply(&stream, &response);
             if replaced {
+                // The candidate already owns the daemon endpoint. A caller
+                // disconnecting must not keep this image and its timers alive.
+                if let Err(error) = answered {
+                    eprintln!(
+                        "remuda daemon: reload: response could not reach the requester: {error}"
+                    );
+                }
                 // Requests accepted before the pause still get their answers.
                 #[cfg(unix)]
                 {
@@ -2306,7 +2313,7 @@ fn handle_request(
                 anti_entropy.stop_and_join();
                 std::process::exit(0);
             }
-            Ok(())
+            answered
         }
 
         Request::ClusterRegistrySync { .. }

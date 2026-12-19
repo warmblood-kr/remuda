@@ -804,3 +804,32 @@ fn reload_reports_when_butler_was_not_reactivated() {
     assert_eq!(send_line(&path, "work", "echo STILL"), Response::Ok);
     wait_for(&path, "work", "STILL");
 }
+
+#[test]
+fn old_daemon_retires_when_reload_requester_leaves_before_the_reply() {
+    use std::io::Write;
+    use std::os::unix::net::UnixStream;
+
+    let root = Root::new("lost-ack");
+    let path = root.socket();
+    let mut original = Daemon::spawn(&root, true, &[]);
+    new_session(&path, "worker");
+    send_line(&path, "worker", "echo LIVE-$((6*7))");
+    wait_for(&path, "worker", "LIVE-42");
+
+    let mut client = UnixStream::connect(&path).unwrap();
+    serde_json::to_writer(
+        &mut client,
+        &Request::Reload {
+            binary: env!("CARGO_BIN_EXE_remuda-daemon").into(),
+            check: false,
+        },
+    )
+    .unwrap();
+    client.write_all(b"\n").unwrap();
+    drop(client);
+
+    assert!(original.exited(), "old daemon kept running after handoff");
+    assert_ne!(root.lock_pid(), original.0.id());
+    wait_for(&path, "worker", "LIVE-42");
+}
