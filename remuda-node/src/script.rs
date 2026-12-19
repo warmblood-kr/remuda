@@ -2352,6 +2352,25 @@ fn call_lifecycle_callback(lua: &Lua, callback: &mlua::Function, state: Value) -
     result
 }
 
+/// Observe the active Butler release without dispatching a mod command.
+/// A missing probe means an older or unreachable daemon; an empty release
+/// means the daemon answered but has no observable running Butler.
+pub fn running_butler_release(socket: &Path) -> Option<String> {
+    use remuda_core::protocol::{Request, Response};
+    match crate::connection::local::request_with_timeout(
+        socket,
+        &Request::Eval {
+            code: "return remuda._module_running_version('butler')".into(),
+            name: Some("@remuda/update-status".into()),
+        },
+        std::time::Duration::from_secs(2),
+    ) {
+        Ok(Response::Value(release)) => Some(release),
+        // Older daemons cannot distinguish a running Butler from its files.
+        _ => None,
+    }
+}
+
 /// Keep the Lua lifecycle manager callable by the loader without exposing its
 /// implementation helper on the public `remuda` table.
 pub(crate) fn hide_module_activator(lua: &Lua) -> mlua::Result<()> {

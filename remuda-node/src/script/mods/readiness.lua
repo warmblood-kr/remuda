@@ -65,7 +65,6 @@ end
 
 register("_module_readiness", "Internal readiness poll for remuda exec.", "_module_readiness(name) -> {status, timeout_ms?, message?}")
 
-
 -- The release belongs to the active lifecycle transaction, so an install on
 -- disk, command discovery, or a rolled-back start cannot advance it.
 function remuda._module_running_version(name)

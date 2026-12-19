@@ -760,3 +760,47 @@ fn the_new_daemon_names_the_daemon_it_took_over_from() {
     assert_ne!(root.lock_pid(), old_pid);
     assert_eq!(ask(&path), Response::Value(old_pid.to_string()));
 }
+
+#[test]
+fn reload_reports_when_butler_was_not_reactivated() {
+    let root = Root::new("butler");
+    let path = root.socket();
+    let data = root.0.join("data");
+    let module = data.join("remuda/mods/butler");
+    let lua = module.join("packages/butler");
+    std::fs::create_dir_all(&lua).unwrap();
+    std::fs::write(
+        module.join("extension.toml"),
+        "name = \"butler\"\nversion = \"1.2.3\"\nentry = \"packages/butler/init.lua\"\napi = \"remuda-lua-v1\"\nlifecycle = \"remuda-module-v1\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        lua.join("init.lua"),
+        "return {api='remuda-module-v1', state_version=1, initialize=function() return {} end, start=function() end}",
+    )
+    .unwrap();
+    let mut old = Daemon::spawn(&root, true, &[("XDG_DATA_HOME", data.to_str().unwrap())]);
+    assert_eq!(
+        request(
+            &path,
+            &Request::Eval {
+                code: "remuda.exec('butler'); return remuda._module_running_version('butler')"
+                    .into(),
+                name: None,
+            },
+        ),
+        Response::Value("1.2.3".into())
+    );
+    new_session(&path, "work");
+
+    let out = root.remuda(&["reload"]);
+    let (stdout, stderr) = text(&out);
+    assert_eq!(out.status.code(), Some(1), "{stdout}{stderr}");
+    assert!(
+        stdout.contains("Butler was running 1.2.3 before reload and is now inactive"),
+        "{stdout}"
+    );
+    assert!(old.exited());
+    assert_eq!(send_line(&path, "work", "echo STILL"), Response::Ok);
+    wait_for(&path, "work", "STILL");
+}

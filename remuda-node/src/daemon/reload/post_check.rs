@@ -21,6 +21,7 @@ pub struct PostCheck {
 /// Observation taken before the handoff can replace the running process.
 pub struct ReloadBaseline {
     config_error: Option<String>,
+    butler: Option<String>,
     sessions: Option<SessionBaseline>,
 }
 
@@ -37,6 +38,8 @@ impl ReloadBaseline {
         Self {
             config_error,
             sessions,
+            butler: crate::script::running_butler_release(socket)
+                .filter(|release| !release.is_empty()),
         }
     }
 }
@@ -157,6 +160,28 @@ pub fn post_check(
             ));
         }
         Config::Unknown(why) => lines.push(format!("init.lua: status unknown ({why})")),
+    }
+    if let Some(before) = before.butler.as_deref() {
+        match crate::script::running_butler_release(socket) {
+            Some(current) if !current.is_empty() => {
+                if current == before {
+                    lines.push(format!("Butler: running {current}"));
+                } else {
+                    lines.push(format!("Butler: running {current}, previously {before}"));
+                }
+            }
+            current => {
+                ok = false;
+                let state = if current.is_some() {
+                    "inactive"
+                } else {
+                    "unverified"
+                };
+                lines.push(format!(
+                    "Butler was running {before} before reload and is now {state}"
+                ));
+            }
+        }
     }
     PostCheck { lines, ok }
 }
