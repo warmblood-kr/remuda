@@ -331,6 +331,16 @@ exec "$4" -s "$6" mcp --workspace "$2"
     let ordinary = list(&write, &[]);
     let owner = list(&write, &flags);
     let reader = list(&read, &flags);
+    let deny_only = list(&write, &["--deny-tools", "workspace_terminal_send"]);
+    let all = list(&write, &["--allow-published-tools"]);
+    assert_eq!(all.len(), ordinary.len());
+    assert!(named(&deny_only, "workspace_terminal_send").is_none());
+    assert_eq!(
+        named(&deny_only, "workspace_conversation_send").unwrap()["_meta"]
+            ["remuda/controlRequired"],
+        true
+    );
+
     let mail = "workspace_conversation_send";
     assert_eq!(
         named(&ordinary, mail).unwrap()["_meta"]["remuda/controlRequired"],
