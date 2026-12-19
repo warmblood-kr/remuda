@@ -2375,7 +2375,8 @@ fn handle_request(
             )
         }
 
-        Request::ClusterRegistrySync { .. }
+        Request::ClusterPreparedUpdate(_)
+        | Request::ClusterRegistrySync { .. }
         | Request::ClusterRegistryUpdate { .. }
         | Request::ClusterOperatorGrant { .. }
         | Request::ClusterVfsIndexSync { .. }
