@@ -175,8 +175,15 @@ pub(crate) fn start() {
 
 fn tick() -> Result<(), String> {
     let store = Store::path()?;
-    let should_run =
-        |rollout: &Rollout| !rollout.paused && (!rollout.complete() || rollout.follow_releases);
+    let should_run = |rollout: &Rollout| {
+        if rollout.paused {
+            return rollout
+                .targets
+                .get(rollout.next)
+                .is_some_and(|target| target.sessions.is_some());
+        }
+        !rollout.complete() || rollout.follow_releases
+    };
     if load(&store.0)?
         .as_ref()
         .is_none_or(|rollout| !should_run(rollout))
@@ -193,12 +200,17 @@ fn tick() -> Result<(), String> {
         return select_next_release(&store, &mut rollout);
     }
     let current = rollout.next;
-    let result = advance(&store, &mut rollout, current);
+    let result = if rollout.paused {
+        confirmed(&rollout.targets[current])
+    } else {
+        advance(&store, &mut rollout, current)
+    };
     rollout.message = match result {
         Ok(true) => {
             rollout.next += 1;
             None
         }
+        Ok(false) if rollout.paused => return Ok(()),
         Ok(false) => None,
         Err(reason) => Some(super::safe_reason(&reason)),
     };

@@ -155,7 +155,8 @@ A refused or unreachable target holds its position. Restarting the coordinator
 continues from the saved position and uses the same job ID.
 
 `remuda daemon rollout pause` holds further submissions. An activation already
-accepted on a target may finish. Resume continues from the same position.
+accepted on a target may finish. The controller can record its verified result
+while paused, then resumes from the next unverified target.
 
 Use `remuda daemon rollout watch CANARY TARGET ...` when the group should
 continue with future releases. Leave automatic preparation enabled on the

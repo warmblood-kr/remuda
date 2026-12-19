@@ -166,7 +166,7 @@ impl Updates {
                     .map(|version| format!(" · Butler {version}"))
                     .unwrap_or_default();
                 div().text_sm().child(format!(
-                    "{} · {} · Node {}{butler}",
+                    "{} · {} · target Node {}{butler}",
                     target.node, state, target.daemon_build
                 ))
             }))
