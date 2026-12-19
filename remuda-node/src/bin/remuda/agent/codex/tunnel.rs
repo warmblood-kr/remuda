@@ -2,8 +2,8 @@
 //!
 //! The TUI connects to our downstream socket; we connect to the app-server and
 //! forward every byte unchanged. A separate bounded observer inspects the first
-//! `thread/start` request and its single exact response, so only the launch's own
-//! initial thread can be pinned. Raw forwarding continues through any parser
+//! thread start or exact resume and its response, so only the launch's own
+//! thread can be pinned. Raw forwarding continues through any parser
 //! failure, but that failure freezes publication in both directions.
 
 #![allow(dead_code)]
@@ -94,6 +94,7 @@ mod imp {
 
     struct Capture {
         request_id: Option<Value>,
+        resume_thread: Option<String>,
         failed: bool,
         publishing: bool,
         publish: Option<Publish>,
@@ -216,6 +217,7 @@ mod imp {
         runtime_dir: &Path,
         publish: Option<Publish>,
         reporter: Option<Reporter>,
+        resume_thread: Option<&str>,
     ) -> std::io::Result<Tunnel> {
         let metadata = std::fs::symlink_metadata(runtime_dir)?;
         // SAFETY: geteuid has no preconditions and cannot fail.
@@ -239,6 +241,7 @@ mod imp {
         let state = Arc::new(Mutex::new(State::default()));
         let capture = Arc::new(Mutex::new(Capture {
             request_id: None,
+            resume_thread: resume_thread.map(str::to_owned),
             failed: false,
             publishing: false,
             publish,
@@ -399,9 +402,11 @@ mod imp {
         let Ok(message) = serde_json::from_str::<Value>(text) else {
             return;
         };
-        if message.get("method").and_then(Value::as_str) != Some("thread/start") {
+        let Some(method @ ("thread/start" | "thread/resume")) =
+            message.get("method").and_then(Value::as_str)
+        else {
             return;
-        }
+        };
         let Ok(mut capture) = capture.lock() else {
             return;
         };
@@ -412,15 +417,30 @@ mod imp {
         {
             return;
         }
-        let Some(id) = message.get("id").and_then(Value::as_str) else {
+        match (capture.resume_thread.as_deref(), method) {
+            (None, "thread/start") => {}
+            (None, _) => return,
+            (Some(expected), "thread/resume")
+                if message.pointer("/params/threadId").and_then(Value::as_str)
+                    == Some(expected)
+                    && message
+                        .pointer("/params/history")
+                        .is_none_or(Value::is_null)
+                    && message.pointer("/params/path").is_none_or(Value::is_null) => {}
+            (Some(_), _) => {
+                capture.failed = true;
+                return;
+            }
+        }
+        let Some(id) = message
+            .get("id")
+            .filter(|id| id.is_string() || (method == "thread/resume" && id.is_i64()))
+        else {
             capture.failed = true;
             return;
         };
-        let id = Value::String(id.to_string());
-        match &capture.request_id {
-            None => capture.request_id = Some(id),
-            Some(first) if *first == id => capture.failed = true,
-            Some(_) => capture.failed = true,
+        if capture.request_id.replace(id.clone()).is_some() {
+            capture.failed = true;
         }
     }
 
@@ -492,6 +512,14 @@ mod imp {
                 capture.failed = true;
                 return;
             };
+            if capture
+                .resume_thread
+                .as_ref()
+                .is_some_and(|expected| expected != &thread)
+            {
+                capture.failed = true;
+                return;
+            }
             capture.attention_thread = Some(thread.clone());
             let Some(publish) = &capture.publish else {
                 return;
@@ -624,7 +652,7 @@ mod imp {
             .unwrap_or(false)
     }
 
-    /// The first `thread/start` response must be a root, non-ephemeral thread.
+    /// Publication requires a root, non-ephemeral thread.
     fn root_thread(response: &Value) -> Option<String> {
         response.get("result")?;
         let thread = response.pointer("/result/thread")?;
@@ -662,6 +690,7 @@ mod imp {
         fn capture() -> Arc<Mutex<Capture>> {
             Arc::new(Mutex::new(Capture {
                 request_id: None,
+                resume_thread: None,
                 failed: false,
                 publishing: false,
                 publish: None,
@@ -716,6 +745,37 @@ mod imp {
         }
 
         #[test]
+        fn recovered_thread_must_match_both_resume_request_and_response() {
+            const OTHER: &str = "01a1abb6-d043-7d83-9bdc-31bb9e900279";
+            for (method, requested, returned, response_id, expected) in [
+                ("thread/resume", A, A, json!(7), Some(A)),
+                ("thread/resume", A, A, json!("7"), None),
+                ("thread/resume", OTHER, A, json!(7), None),
+                ("thread/resume", A, OTHER, json!(7), None),
+                ("thread/start", A, A, json!(7), None),
+            ] {
+                let capture = capture();
+                capture.lock().unwrap().resume_thread = Some(A.into());
+                request_event(
+                    &json!({
+                        "id": 7, "method": method, "params": {"threadId": requested}
+                    })
+                    .to_string(),
+                    &capture,
+                );
+                response_event(
+                    &json!({
+                        "id": response_id, "result": {"thread": {"id": returned, "ephemeral": false}}
+                    }).to_string(),
+                    &capture,
+                );
+                let state = capture.lock().unwrap();
+                assert_eq!(state.attention_thread.as_deref(), expected);
+                assert_eq!(state.failed, expected.is_none() && response_id == json!(7));
+            }
+        }
+
+        #[test]
         fn runtime_directories_are_fresh_and_private() {
             let first = runtime_dir().expect("first");
             let second = runtime_dir().expect("second");
@@ -741,7 +801,7 @@ mod imp {
                 nonce: "n".into(),
                 session: "s".into(),
             };
-            assert!(start(Path::new("/tmp/x.sock"), &dir, Some(publish), None).is_err());
+            assert!(start(Path::new("/tmp/x.sock"), &dir, Some(publish), None, None).is_err());
             let _ = std::fs::remove_dir_all(&dir);
         }
 
@@ -756,6 +816,7 @@ mod imp {
                     nonce: "n".into(),
                     session: "s".into(),
                 }),
+                None,
                 None,
             )
             .expect("tunnel");
@@ -884,6 +945,7 @@ mod imp {
                     nonce: "n".into(),
                     session: "s".into(),
                 }),
+                None,
                 None,
             )
             .expect("tunnel");

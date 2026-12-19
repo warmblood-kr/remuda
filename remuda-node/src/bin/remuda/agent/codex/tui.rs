@@ -63,11 +63,12 @@ fn cli_spec() -> remuda::cli_parse::Spec {
             about: "Run the Codex terminal interface with session status reporting. Example: remuda _codex_tui --status /tmp/status.json --model gpt-5".into(),
             usage: None,
             args: vec![],
-            next: "remuda _codex_tui --status PATH [--model MODEL] [--binding DIR] [-c KEY=VALUE]…".into(),
+            next: "remuda _codex_tui --status PATH [--model MODEL] [--binding DIR] [--resume-thread UUID] [-c KEY=VALUE]…".into(),
             options: vec![
                 OptionSpec { long: "status".into(), short: None, value: Some("PATH".into()), help: "Status file updated while Codex runs".into(), global: false, required: true, repeat_policy: Default::default() },
                 OptionSpec { long: "model".into(), short: None, value: Some("MODEL".into()), help: "Model used by the Codex client (default: Codex configuration)".into(), global: false, required: false, repeat_policy: Default::default() },
                 OptionSpec { long: "binding".into(), short: None, value: Some("DIR".into()), help: "Publish the owned Codex binding into this private directory".into(), global: false, required: false, repeat_policy: Default::default() },
+                OptionSpec { long: "resume-thread".into(), short: None, value: Some("UUID".into()), help: "Resume this exact Codex conversation ID".into(), global: false, required: false, repeat_policy: Default::default() },
                 OptionSpec { long: "config".into(), short: Some('c'), value: Some("KEY=VALUE".into()), help: "App-server configuration override; may be repeated".into(), global: false, required: false, repeat_policy: RepeatPolicy::Append },
             ],
         }],
@@ -87,6 +88,7 @@ struct TuiArgs {
     model: Option<String>,
     config: Vec<String>,
     binding: Option<String>,
+    resume_thread: Option<String>,
 }
 
 #[cfg(test)]
@@ -118,11 +120,22 @@ fn parse_report_args(report: remuda::cli_parse::Report) -> Option<TuiArgs> {
         .get("binding")
         .and_then(Value::as_str)
         .map(str::to_owned);
+    let resume_thread = match report.values.get("resume-thread") {
+        None => None,
+        Some(value) => {
+            let thread = value.as_str()?;
+            if !super::app_server::thread_uuid(thread) {
+                return None;
+            }
+            Some(thread.to_ascii_lowercase())
+        }
+    };
     Some(TuiArgs {
         status,
         model,
         config,
         binding,
+        resume_thread,
     })
 }
 
@@ -132,24 +145,15 @@ pub fn run(args: &[&str]) -> ExitCode {
         println!("{}", report.text);
         return ExitCode::SUCCESS;
     }
-    // The arguments are never echoed: a config value can carry a session token.
-    if !report.ok {
+    let Some(launch) = parse_report_args(report) else {
+        // Config values can carry a session token.
         eprintln!(
             "{}",
             remuda::cli_parse::parse(&cli_spec(), &["_codex_tui", "--help"]).text
         );
         return ExitCode::FAILURE;
-    }
-    let Some(TuiArgs {
-        status,
-        model,
-        config,
-        binding,
-    }) = parse_report_args(report)
-    else {
-        unreachable!("successful parser report has required values")
     };
-    serve_tui(status, model, config, binding)
+    serve_tui(launch)
 }
 
 #[cfg(unix)]
@@ -169,11 +173,14 @@ struct Launched {
 }
 
 #[cfg(unix)]
-fn endpoint(publish: Option<super::tunnel::Publish>) -> Result<Launched, ExitCode> {
+fn endpoint(
+    publish: Option<super::tunnel::Publish>,
+    resume_thread: Option<&str>,
+) -> Result<Launched, ExitCode> {
     let reporter = crate::agent::attention::Reporter::from_session();
-    let binding_required = publish.is_some();
+    let binding_required = publish.is_some() || resume_thread.is_some();
     if binding_required || reporter.is_some() {
-        match tunneled_endpoint(publish, reporter) {
+        match tunneled_endpoint(publish, reporter, resume_thread) {
             Ok(launch) => return Ok(launch),
             Err(error) if binding_required => return Err(fail(error)),
             Err(_) => {} // Event observation is advisory; Codex can still start.
@@ -195,10 +202,11 @@ fn endpoint(publish: Option<super::tunnel::Publish>) -> Result<Launched, ExitCod
 fn tunneled_endpoint(
     publish: Option<super::tunnel::Publish>,
     reporter: Option<crate::agent::attention::Reporter>,
+    resume_thread: Option<&str>,
 ) -> std::io::Result<Launched> {
     let runtime = super::tunnel::runtime_dir()?;
     let socket = runtime.join("app.sock");
-    let tunnel = match super::tunnel::start(&socket, &runtime, publish, reporter) {
+    let tunnel = match super::tunnel::start(&socket, &runtime, publish, reporter, resume_thread) {
         Ok(tunnel) => tunnel,
         Err(error) => {
             let _ = std::fs::remove_dir(&runtime);
@@ -245,12 +253,14 @@ fn launch_client(
 }
 
 #[cfg(unix)]
-fn serve_tui(
-    status: String,
-    model: Option<String>,
-    config: Vec<String>,
-    binding: Option<String>,
-) -> ExitCode {
+fn serve_tui(launch: TuiArgs) -> ExitCode {
+    let TuiArgs {
+        status,
+        model,
+        config,
+        binding,
+        resume_thread,
+    } = launch;
     // The selected model is useful status even before the first prompt. The
     // app-server does not announce a thread (or its model) until a thread is
     // started, so waiting for `thread/started` leaves the caller showing its
@@ -274,7 +284,7 @@ fn serve_tui(
         client_address,
         tunnel,
         runtime,
-    } = match endpoint(publish) {
+    } = match endpoint(publish, resume_thread.as_deref()) {
         Ok(launched) => launched,
         Err(code) => return code,
     };
@@ -284,6 +294,7 @@ fn serve_tui(
         &client_address,
         model.as_deref(),
         &config_refs,
+        resume_thread.as_deref(),
     );
     let mut server_command = Command::new(&executable);
     server_command
@@ -351,12 +362,14 @@ fn serve_tui(
 }
 
 #[cfg(not(unix))]
-fn serve_tui(
-    status: String,
-    model: Option<String>,
-    config: Vec<String>,
-    binding: Option<String>,
-) -> ExitCode {
+fn serve_tui(launch: TuiArgs) -> ExitCode {
+    let TuiArgs {
+        status,
+        model,
+        config,
+        binding,
+        resume_thread,
+    } = launch;
     if binding.is_some() {
         return fail("native Codex binding requires macOS");
     }
@@ -372,6 +385,7 @@ fn serve_tui(
     for value in &config {
         command.args(["-c", value]);
     }
+    command.args(resume_args(Vec::new(), resume_thread.as_deref()));
     match command.status() {
         Ok(status) if status.success() => ExitCode::SUCCESS,
         Ok(status) => ExitCode::from(status.code().unwrap_or(1) as u8),
@@ -448,6 +462,13 @@ fn seed_status(status: &str, model: Option<&str>) {
     }
 }
 
+fn resume_args(mut arguments: Vec<String>, thread: Option<&str>) -> Vec<String> {
+    if let Some(thread) = thread {
+        arguments.extend(["resume".into(), thread.into()]);
+    }
+    arguments
+}
+
 /// Argv for the app-server and the TUI client.  A chosen model goes to both:
 /// the server's config default and the client's thread override.  Config
 /// overrides go to the server alone, verbatim, after the model's.
@@ -457,17 +478,19 @@ fn codex_args(
     client_address: &str,
     model: Option<&str>,
     config: &[&str],
+    resume_thread: Option<&str>,
 ) -> (Vec<String>, Vec<String>) {
     let mut server = vec![
         "app-server".into(),
         "--listen".into(),
         server_address.into(),
     ];
-    let mut client = vec![
-        "--remote".into(),
-        client_address.into(),
-        "--approve-for-me".into(),
-    ];
+    let mut client = vec!["--remote".into(), client_address.into()];
+    // A remote Codex TUI resumes with the thread's existing permissions.
+    // Codex rejects an interactive permission preset on this path.
+    if resume_thread.is_none() {
+        client.push("--approve-for-me".into());
+    }
     if let Some(model) = model {
         server.extend(["-c".into(), format!("model={model:?}")]);
         client.extend(["-m".into(), model.into()]);
@@ -475,7 +498,7 @@ fn codex_args(
     for value in config {
         server.extend(["-c".into(), (*value).into()]);
     }
-    (server, client)
+    (server, resume_args(client, resume_thread))
 }
 
 #[cfg(unix)]
@@ -939,7 +962,7 @@ mod tests {
     #[test]
     fn model_reaches_both_the_app_server_and_the_client() {
         assert_eq!(
-            codex_args("unix://s", "unix://s", None, &[]),
+            codex_args("unix://s", "unix://s", None, &[], None),
             (
                 vec!["app-server".into(), "--listen".into(), "unix://s".into()],
                 vec![
@@ -949,7 +972,7 @@ mod tests {
                 ],
             )
         );
-        let (server, client) = codex_args("unix://s", "unix://s", Some("gpt-5.5"), &[]);
+        let (server, client) = codex_args("unix://s", "unix://s", Some("gpt-5.5"), &[], None);
         assert_eq!(server[3..], ["-c", "model=\"gpt-5.5\""]);
         assert_eq!(client[3..], ["-m", "gpt-5.5"]);
     }
@@ -957,18 +980,21 @@ mod tests {
     #[test]
     fn config_overrides_reach_only_the_app_server_after_the_model() {
         let config = ["a=1", r#"b={x="y"}"#];
-        let (server, client) = codex_args("unix://s", "unix://s", Some("gpt-5.5"), &config);
+        let (server, client) = codex_args("unix://s", "unix://s", Some("gpt-5.5"), &config, None);
         assert_eq!(
             server[3..],
             ["-c", "model=\"gpt-5.5\"", "-c", "a=1", "-c", r#"b={x="y"}"#]
         );
         assert_eq!(
             client,
-            codex_args("unix://s", "unix://s", Some("gpt-5.5"), &[]).1
+            codex_args("unix://s", "unix://s", Some("gpt-5.5"), &[], None).1
         );
-        let (server, client) = codex_args("unix://s", "unix://s", None, &config);
+        let (server, client) = codex_args("unix://s", "unix://s", None, &config, None);
         assert_eq!(server[3..], ["-c", "a=1", "-c", r#"b={x="y"}"#]);
-        assert_eq!(client, codex_args("unix://s", "unix://s", None, &[]).1);
+        assert_eq!(
+            client,
+            codex_args("unix://s", "unix://s", None, &[], None).1
+        );
     }
 
     fn tui_args(
@@ -982,6 +1008,7 @@ mod tests {
             model: model.map(str::to_owned),
             config: config.into_iter().map(str::to_owned).collect(),
             binding: binding.map(str::to_owned),
+            resume_thread: None,
         }
     }
 
@@ -1012,6 +1039,30 @@ mod tests {
             parse_args(&["--status", "p", "-c", "a=1"]),
             Some(tui_args("p", None, vec!["a=1"], None))
         );
+    }
+
+    #[test]
+    fn recovery_launch_requires_an_exact_codex_uuid() {
+        const THREAD: &str = "01a1abb6-d043-7d83-9bdc-31bb9e900278";
+        let parsed = parse_args(&["--status", "p", "--resume-thread", THREAD])
+            .expect("exact thread is accepted");
+        assert_eq!(parsed.resume_thread.as_deref(), Some(THREAD));
+        for invalid in ["last", "--last", "same-name", "../transcript.jsonl"] {
+            assert!(parse_args(&["--status", "p", "--resume-thread", invalid]).is_none());
+        }
+        let (server, client) = codex_args(
+            "unix://s",
+            "unix://c",
+            Some("gpt-5.5"),
+            &["sandbox_mode=\"workspace-write\""],
+            Some(THREAD),
+        );
+        assert_eq!(
+            client,
+            ["--remote", "unix://c", "-m", "gpt-5.5", "resume", THREAD,]
+        );
+        assert!(server.contains(&"sandbox_mode=\"workspace-write\"".to_string()));
+        assert!(!server.iter().any(|arg| arg == THREAD));
     }
 
     #[test]
