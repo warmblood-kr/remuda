@@ -10,9 +10,9 @@ use crate::workspace::worker::{self as provider, read_worker_reply};
 #[cfg(any(test, not(target_os = "android")))]
 use crate::workspace::worker::{worker_deadline, write_worker_reply, WORKER_ABI};
 #[cfg(any(test, not(target_os = "android")))]
-use remuda_client_core::ssh_wire::WorkspacePeerSessionOp;
-#[cfg(any(test, not(target_os = "android")))]
 use remuda::daemon::status::Node;
+#[cfg(any(test, not(target_os = "android")))]
+use remuda_client_core::ssh_wire::WorkspacePeerSessionOp;
 #[cfg(any(test, not(target_os = "android")))]
 use remuda_core::protocol::Request;
 use remuda_core::protocol::{NodeMetrics, Response};

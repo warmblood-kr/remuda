@@ -1,8 +1,8 @@
 use gpui::{div, prelude::*, px, rgb, size, App, Bounds, Context, SharedString, Window};
 #[cfg(any(test, not(target_os = "android")))]
 use gpui::{WindowBounds, WindowOptions};
-use remuda_client_core::ssh_wire::WorkspacePeerInfo as Peer;
 use remuda_client_core::node_status::Status as NodeMetricsStatus;
+use remuda_client_core::ssh_wire::WorkspacePeerInfo as Peer;
 use remuda_core::session::identity::SelectedSession;
 use remuda_core::workspace::refresh::{RefreshTicket, SelectedRefresh};
 use std::{

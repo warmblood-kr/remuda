@@ -1,8 +1,11 @@
 //! Client-side discovery and read-only status of a local Node installation.
 
-use std::io;
-use std::{path::{Path, PathBuf}, time::Duration};
 use remuda_core::protocol::{Request, Response};
+use std::io;
+use std::{
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
 const CLI: &str = if cfg!(windows) {
     "remuda.exe"
@@ -81,27 +84,27 @@ impl LocalNode {
 }
 
 pub fn local_node(build: &'static str, socket: &Path, cli: Option<&Path>) -> LocalNode {
-    let connection =
-        crate::local::request_with_timeout(build, socket, &Request::Version, Duration::from_secs(1));
+    let connection = crate::local::request_with_timeout(
+        build,
+        socket,
+        &Request::Version,
+        Duration::from_secs(1),
+    );
     match connection {
         Ok(Response::Value(build)) => LocalNode::Running(Some(build)),
         Ok(Response::Error(reason)) if reason == crate::local::EMPTY_REPLY_ERROR => {
             LocalNode::Unknown(reason)
         }
         Ok(_) => LocalNode::Running(None),
-        Err(error) if crate::ipc::may_start_daemon(socket, &error) => {
-            match cli.map(companion) {
-                Some(Ok(Some(_))) => LocalNode::Stopped,
-                Some(Ok(None)) if cli.is_some_and(explicit_start_required) => {
-                    LocalNode::Missing
-                }
-                Some(Ok(None)) => LocalNode::Stopped,
-                Some(Err(error)) => {
-                    LocalNode::Unknown(format!("Cannot check the installation: {error}"))
-                }
-                None => LocalNode::Unknown("Cannot locate the Remuda CLI".into()),
+        Err(error) if crate::ipc::may_start_daemon(socket, &error) => match cli.map(companion) {
+            Some(Ok(Some(_))) => LocalNode::Stopped,
+            Some(Ok(None)) if cli.is_some_and(explicit_start_required) => LocalNode::Missing,
+            Some(Ok(None)) => LocalNode::Stopped,
+            Some(Err(error)) => {
+                LocalNode::Unknown(format!("Cannot check the installation: {error}"))
             }
-        }
+            None => LocalNode::Unknown("Cannot locate the Remuda CLI".into()),
+        },
         Err(error) if error.kind() == io::ErrorKind::TimedOut => {
             LocalNode::Unknown("The local daemon did not respond".into())
         }
@@ -133,4 +136,3 @@ impl LocalNode {
         }
     }
 }
-

@@ -11,7 +11,6 @@ use gpui_kit::base::{Button, Scrollbar, ScrollbarMode, Tab, Tabs};
 #[cfg(any(test, not(target_os = "android")))]
 use remuda::cluster::operator::browser::ssh_arguments;
 use remuda::cluster::operator::browser::{Client, Operation};
-use remuda_client_core::terminal_links::{DriveLink, Target};
 use remuda::workspace::presentation_policy::{DriveIntent, ReviewLayout, ReviewPresentation};
 #[cfg(any(test, not(target_os = "android")))]
 use remuda::CommandBuilder;
@@ -23,6 +22,7 @@ use remuda_client_core::document::{
 use remuda_client_core::drive_chunk::DriveReadError;
 use remuda_client_core::drive_chunk::EvidenceDigest;
 use remuda_client_core::drive_listing::{DriveEntry, DriveListing};
+use remuda_client_core::terminal_links::{DriveLink, Target};
 use remuda_core::session::agent::AgentProcess;
 #[cfg(any(test, not(target_os = "android")))]
 use remuda_core::session::agent::Size;

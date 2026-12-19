@@ -531,7 +531,8 @@ impl HistoryScroll {
     }
 
     pub(crate) fn shift(&mut self, whole: isize, limit: usize) -> bool {
-        let next = remuda_client_core::terminal_mouse::scroll_offset(self.offset, whole, limit).min(limit);
+        let next =
+            remuda_client_core::terminal_mouse::scroll_offset(self.offset, whole, limit).min(limit);
         std::mem::replace(&mut self.offset, next) != next
     }
 }
