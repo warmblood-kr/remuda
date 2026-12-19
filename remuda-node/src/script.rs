@@ -89,6 +89,8 @@ pub(crate) fn install_tools(lua: &Lua) -> mlua::Result<()> {
 /// directions.
 pub const BINDINGS: &[&str] = &[
     "_advice_reattach",
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    "_apply_prepared_butler",
     "_call",
     "_caller_live",
     #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -105,8 +107,6 @@ pub const BINDINGS: &[&str] = &[
     "_codex_inline_reply_command",
     #[cfg(target_os = "macos")]
     "_codex_inline_version",
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
-    "_apply_prepared_butler",
     "_daemon_reload_check",
     "_descriptors",
     "_dispatch_extension_command",
@@ -235,6 +235,18 @@ pub const BINDINGS: &[&str] = &[
 /// name, about, signature — one row per Rust-bound word. `tools.lua` adds its
 /// own rows for the words it defines in pure Lua, into the same table.
 const WORDS: &[(&str, &str, &str)] = &[
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    (
+        "_apply_prepared_butler",
+        "Apply an eligible local Butler candidate in the running daemon.",
+        "_apply_prepared_butler(candidate_id) -> string",
+    ),
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    (
+        "_codex_config_launcher",
+        "Path of the CLI that forwards Codex configuration to the launcher.",
+        "_codex_config_launcher -> path | nil",
+    ),
     #[cfg(target_os = "macos")]
     (
         "_codex_inline_body_bytes",
