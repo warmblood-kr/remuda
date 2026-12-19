@@ -36,6 +36,7 @@ fn bare_inventory_reports_installed_and_upstream_versions_without_starting_node(
     app_fixture(&root.0, &data);
 
     mod_fixture(&root.0, &data);
+    butler_release_fixture(&root.0);
 
     let run = |args: &[&str]| {
         let output = Command::new(&cli)
@@ -267,7 +268,22 @@ fn mod_fixture(root: &Path, data: &Path) {
     )
     .unwrap();
     fs::write(root.join("sample.toml"), manifest("sample", "1.2.0")).unwrap();
-    fs::write(root.join("butler.toml"), manifest("butler", "0.7.0")).unwrap();
+}
+
+fn butler_release_fixture(root: &Path) {
+    let release = serde_json::json!({
+        "tag_name": "butler-v0.7.0",
+        "target_commitish": "b".repeat(40),
+        "draft": false,
+        "prerelease": false,
+        "assets": [{
+            "name": "remuda-butler-0.7.0.tar.gz",
+            "state": "uploaded",
+            "size": 1024,
+            "digest": format!("sha256:{}", "a".repeat(64)),
+        }],
+    });
+    fs::write(root.join("butler-release.json"), release.to_string()).unwrap();
 }
 
 fn curl_fixture(root: &Path) {
@@ -280,7 +296,7 @@ case "$url" in
     */browser-latest.json) printf '%s\n' '{"schema":1}' ;;
     */tui-latest.json) printf "%s\n" fetched >> "$FIXTURE/tui-fetches"; cat "$FIXTURE/tui.json" ;;
     */remuda/latest.json) printf '%s\n' '{"stable":"9.0.0"}' ;;
-    */repos/warmblood-kr/remuda-butler/contents/extension.toml) cat "$FIXTURE/butler.toml" ;;
+    */repos/warmblood-kr/remuda-butler/releases/latest) cat "$FIXTURE/butler-release.json" ;;
     */repos/example/sample/commits/topic%2Fdocs) printf '%s\n' dddddddddddddddddddddddddddddddddddddddd ;;
     */repos/example/sample/contents/extension.toml?ref=dddddddddddddddddddddddddddddddddddddddd) cat "$FIXTURE/sample.toml" ;;
     *) exit 2 ;;
