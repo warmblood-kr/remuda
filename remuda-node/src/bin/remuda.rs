@@ -5220,7 +5220,7 @@ mod cluster_cli_tests {
     fn publish_mcp_uses_the_configured_manifest_and_supports_a_check() {
         assert_eq!(
             parse_cluster_command(&["publish", "mcp", "--config", "workspace.json", "--check"]),
-            ClusterCommand::PublishMcp(cluster_publish::Options {
+            ClusterCommand::PublishMcp(super::cluster_publish::Options {
                 config: Some("workspace.json".into()),
                 adapter: None,
                 check: true,
