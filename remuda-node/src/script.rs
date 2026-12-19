@@ -3165,7 +3165,9 @@ fn value(lua: &Lua, response: Response) -> mlua::Result<Value> {
         Response::BrowserDocumentPublished { .. } => Err(mlua::Error::runtime(
             "Browser publication is not exposed to scripts",
         )),
-        Response::ClusterRegistryPage { .. }
+        Response::PreparedUpdateCandidate(_)
+        | Response::PreparedUpdateStatus { .. }
+        | Response::ClusterRegistryPage { .. }
         | Response::ClusterRegistryAck { .. }
         | Response::ClusterVfsIndexPage { .. }
         | Response::ClusterVfsChangesPage { .. }

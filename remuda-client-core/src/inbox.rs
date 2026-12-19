@@ -282,6 +282,14 @@ pub struct InboxSource {
 }
 
 impl InboxSource {
+    pub fn local(destination: String) -> Self {
+        Self {
+            default_home: Some(destination.clone()),
+            destination,
+            remote_node: None,
+        }
+    }
+
     pub fn destination(&self) -> &str {
         &self.destination
     }
@@ -688,6 +696,28 @@ impl Request {
             source,
             operation,
             request_id,
+        })
+    }
+
+    /// Bind a write to the identity supplied by a caller that can replay it.
+    pub fn scoped_with_request_id(
+        self,
+        source: InboxSource,
+        selection: Option<&Selection>,
+        request_id: String,
+    ) -> Result<ScopedRequest, Failure> {
+        let operation = self.operation_at(&source, selection)?;
+        if !operation.is_write() {
+            return Err(Failure {
+                message: "A request ID is only used for an inbox write.".into(),
+                uncertain: false,
+            });
+        }
+        Ok(ScopedRequest {
+            request: self,
+            source,
+            operation,
+            request_id: Some(request_id),
         })
     }
 

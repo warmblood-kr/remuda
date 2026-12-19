@@ -11,7 +11,7 @@ use gpui::{
     SharedString, StyleRefinement, Task, WeakEntity, Window,
 };
 use gpui_kit::base::{SelectableText, TextView, TextViewStyle};
-use remuda::terminal::links::Target;
+use remuda_client_core::terminal_links::Target;
 use std::{
     collections::{hash_map::DefaultHasher, HashMap},
     hash::{Hash, Hasher},

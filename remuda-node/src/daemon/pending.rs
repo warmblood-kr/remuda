@@ -169,6 +169,16 @@ impl PendingReplies {
             .clear();
     }
 
+    #[cfg(unix)]
+    pub(crate) fn has_pending(&self) -> bool {
+        !self
+            .0
+            .entries
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .is_empty()
+    }
+
     pub fn pending_id(&self, value: &str) -> Option<u64> {
         let marker = value.strip_prefix(PENDING_MARKER_PREFIX)?;
         let (token, id) = marker.split_once(':')?;

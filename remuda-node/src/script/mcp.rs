@@ -18,11 +18,12 @@
 
 pub mod butler;
 pub(crate) mod dispatch;
+pub mod workspace;
 
 use crate::connection::local as client;
 use remuda_core::protocol::{Request, Response};
 use serde_json::{json, Value};
-use std::io::{BufRead, Write};
+use std::io::{self, BufRead, Read, Write};
 use std::path::Path;
 
 /// The MCP protocol revision this speaks.
@@ -71,6 +72,30 @@ pub fn serve_with_capability(socket: &Path, capability: Option<&str>) -> std::io
         }
     }
     Ok(())
+}
+
+/// Serve a profile whose external launcher already authenticated its caller.
+fn serve_bounded(handle: impl Fn(&str) -> Option<String>) -> io::Result<()> {
+    const MAX_FRAME: u64 = 128 * 1024;
+    let mut input = io::stdin().lock();
+    let mut output = io::stdout().lock();
+    loop {
+        let mut line = String::new();
+        let count = input.by_ref().take(MAX_FRAME + 1).read_line(&mut line)?;
+        if count == 0 {
+            return Ok(());
+        }
+        if count as u64 > MAX_FRAME {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "MCP frame too large",
+            ));
+        }
+        if let Some(reply) = handle(&line) {
+            writeln!(output, "{reply}")?;
+            output.flush()?;
+        }
+    }
 }
 
 /// One request in, at most one reply out. Public so tests can drive the real
@@ -431,7 +456,9 @@ fn call_response(id: Value, response: Response) -> String {
             id,
             tool_error("Browser publication is not exposed over MCP"),
         ),
-        Response::ClusterRegistryPage { .. }
+        Response::PreparedUpdateCandidate(_)
+        | Response::PreparedUpdateStatus { .. }
+        | Response::ClusterRegistryPage { .. }
         | Response::ClusterRegistryAck { .. }
         | Response::ClusterVfsIndexPage { .. }
         | Response::ClusterVfsChangesPage { .. }

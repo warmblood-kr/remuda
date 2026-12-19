@@ -9,9 +9,8 @@ use crate::workspace::worker::{self as provider, worker_deadline, WORKER_ABI};
 use crate::workspace::STALE_HELPER;
 #[cfg(any(test, not(target_os = "android")))]
 use remuda::session::port::{RemotePort, SessionPort};
-use remuda::session::preview::{
-    capture_failure, decode_capture, CaptureFailure, CaptureIdentity, PreviewOutput,
-};
+use remuda::session::preview::{capture_failure, decode_capture};
+use remuda_client_core::preview::{CaptureFailure, CaptureIdentity, PreviewOutput};
 #[cfg(any(test, not(target_os = "android")))]
 use remuda_core::protocol::Request;
 use remuda_core::session::agent::Size;
@@ -325,7 +324,7 @@ fn resize(selection: &Selection, dimensions: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use remuda::session::preview::PreviewFrame;
+    use remuda_client_core::preview::PreviewFrame;
     use remuda_core::session::agent::{Color, Cursor, StyledCell};
     #[test]
     fn read_only_viewport_reflows_without_requesting_session_resize() {

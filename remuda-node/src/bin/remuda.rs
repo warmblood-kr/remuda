@@ -55,6 +55,8 @@ mod agent;
 mod browser;
 #[path = "remuda/butler_tunnel.rs"]
 mod butler_tunnel;
+#[path = "remuda/cluster_publish.rs"]
+mod cluster_publish;
 #[path = "remuda/component_inventory.rs"]
 mod component_inventory;
 #[path = "remuda/onboarding.rs"]
@@ -494,6 +496,12 @@ fn dispatch_cli_command(
             Err(code) => code,
             Ok(()) => with_daemon(server, path, repl),
         },
+        "mcp" if matches!(rest, ["--workspace", _]) => {
+            match remuda::mcp::workspace::serve(path, Path::new(rest[1])) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(error) => fail(format!("workspace MCP: {error}")),
+            }
+        }
         "mcp" if rest == ["--butler"] => match remuda::mcp::butler::serve(path) {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => fail(format!("butler MCP: {error}")),
@@ -1460,6 +1468,11 @@ enum ClusterCommand {
         yes: bool,
     },
     Remote(Option<String>),
+    PublishMcp {
+        config: Option<String>,
+        adapter: Option<String>,
+        check: bool,
+    },
     ListenOff,
     Listen {
         bind_addr: Option<std::net::SocketAddr>,
@@ -1558,6 +1571,12 @@ fn cluster_cli_spec() -> remuda::cli_parse::Spec {
                 vec![], vec![option("yes", None, "Confirm without prompting", false)], "remuda cluster leave [--yes]"),
             verb("remote", "Attach to a remote session, or show the remote session picker. Example: remuda cluster remote node/session",
                 vec![arg("TARGET", "Optional NODE or NODE/SESSION; node may be an id or alias", false, false)], vec![], "remuda cluster remote [NODE[/SESSION]]"),
+            verb("publish", "Publish the selected cluster workspace over authenticated MCP. Example: remuda cluster publish mcp",
+                vec![arg("INTERFACE", "Publication interface (mcp)", false, true)], vec![
+                    option("config", Some("FILE"), "Use this MCP publication manifest", false),
+                    option("adapter", Some("FILE"), "Use this absolute Remuda Tunnel publisher binary", false),
+                    option("check", None, "Verify the configuration and workspace without starting a listener", false),
+                ], "remuda cluster publish mcp [--config FILE] [--adapter FILE] [--check]"),
             verb("listen", "Manage the cluster listener. Example: remuda cluster listen --bind 127.0.0.1",
                 vec![], vec![
                     option("off", None, "Stop the cluster listener", false),
@@ -1752,6 +1771,14 @@ fn parse_cluster_values(
         "remote" => Ok(ClusterCommand::Remote(
             cluster_value(values, "TARGET").map(str::to_owned),
         )),
+        "publish" => match cluster_value(values, "INTERFACE") {
+            Some("mcp") => Ok(ClusterCommand::PublishMcp {
+                config: cluster_value(values, "config").map(str::to_owned),
+                adapter: cluster_value(values, "adapter").map(str::to_owned),
+                check: cli_flag(values, "check"),
+            }),
+            _ => Err("expected the mcp publication interface".into()),
+        },
         "listen" => {
             let off = cli_flag(values, "off");
             let bind_addr = cluster_value(values, "bind")
@@ -1935,6 +1962,11 @@ fn cluster_command(server: &str, path: &Path, args: &[&str]) -> ExitCode {
         ClusterCommand::Remote(target) => with_existing_daemon(server, path, |path| {
             workspace_tui::open_cluster(server, path, target.as_deref())
         }),
+        ClusterCommand::PublishMcp {
+            config,
+            adapter,
+            check,
+        } => cluster_publish::mcp(server, config.as_deref(), adapter.as_deref(), check),
         ClusterCommand::ListenOff => cluster_listen_off(server, path),
         ClusterCommand::Listen {
             bind_addr,
@@ -5198,6 +5230,25 @@ mod cluster_cli_tests {
     }
 
     #[test]
+    fn publish_mcp_uses_the_configured_manifest_and_supports_a_check() {
+        assert_eq!(
+            parse_cluster_command(&["publish", "mcp", "--config", "workspace.json", "--check"]),
+            ClusterCommand::PublishMcp {
+                config: Some("workspace.json".into()),
+                adapter: None,
+                check: true,
+            }
+        );
+        assert!(matches!(
+            parse_cluster_command(&["publish", "unknown"]),
+            ClusterCommand::Invalid { .. }
+        ));
+        let usage = cluster_usage("publish");
+        assert!(usage.contains("remuda cluster publish mcp"));
+        assert!(usage.contains("--adapter FILE"));
+    }
+
+    #[test]
     fn cluster_usage_has_one_verb_per_line_and_examples() {
         let listen = cluster_usage("listen");
         assert!(listen.contains("Usage: remuda cluster listen"), "{listen}");
@@ -7518,10 +7569,16 @@ fn report_started_daemon(server: &str, path: &Path) {
     }
 }
 
+#[cfg(unix)]
+#[path = "remuda/rollout_cli.rs"]
+mod rollout_cli;
+
 fn daemon_command(server: &str, path: &Path, args: &[&str]) -> ExitCode {
     match args {
+        #[cfg(unix)]
+        ["rollout", options @ ..] => rollout_cli::run(options),
         ["-h" | "--help" | "help"] => {
-            println!("Usage: remuda [-s SERVER] daemon [start|install|upgrade|prepare|apply|apply-node|apply-butler|auto-prepare]\nStart the installed daemon explicitly. Combined legacy installs also support the foreground daemon without a subcommand.");
+            println!("Usage: remuda [-s SERVER] daemon [start|install|upgrade|prepare|apply|apply-node|apply-butler|auto-prepare|rollout]\nStart the installed daemon explicitly. Combined legacy installs also support the foreground daemon without a subcommand.");
             ExitCode::SUCCESS
         }
         ["start", "-h" | "--help" | "help"] => {
@@ -7531,17 +7588,20 @@ fn daemon_command(server: &str, path: &Path, args: &[&str]) -> ExitCode {
         ["prepare", options @ ..] => prepare_daemon(options),
         ["auto-prepare", options @ ..] => auto_prepare(options),
         [verb @ ("apply" | "apply-node"), candidate] => {
-            apply_prepared_node(server, path, candidate, verb == &"apply")
+            apply_prepared_node(server, path, candidate, verb == &"apply", false)
+        }
+        [verb @ ("apply" | "apply-node"), candidate, "--when-idle"] => {
+            apply_prepared_node(server, path, candidate, verb == &"apply", true)
         }
         ["apply-butler", candidate] => apply_prepared_butler(server, path, candidate),
         [verb @ ("install" | "upgrade"), options @ ..] => run_daemon_install(path, verb, options),
         ["start"] => match ensure_daemon_with(server, path, |server, path| {
             let cli = std::env::current_exe().map_err(|error| error.to_string())?;
-            let executable = match daemon::executable::companion(&cli)
+            let executable = match remuda_client_core::node_installation::companion(&cli)
                 .map_err(|error| format!("cannot inspect installed daemon: {error}"))?
             {
                 Some(executable) => executable,
-                None if !daemon::executable::explicit_start_required(&cli) => cli,
+                None if !remuda_client_core::node_installation::explicit_start_required(&cli) => cli,
                 None => return Err("no remuda-daemon executable beside the CLI; run `remuda daemon install`".into()),
             };
             start_daemon_binary(server, path, executable)
@@ -7557,7 +7617,7 @@ fn daemon_command(server: &str, path: &Path, args: &[&str]) -> ExitCode {
             Err(error) if error.kind() == std::io::ErrorKind::InvalidInput => fail(error),
             Err(error) => fail(format!("daemon: {error}")),
         },
-        _ => fail("Usage: remuda [-s SERVER] daemon [start|install|upgrade|prepare|apply|apply-node|apply-butler|auto-prepare]"),
+        _ => fail("Usage: remuda [-s SERVER] daemon [start|install|upgrade|prepare|apply|apply-node|apply-butler|auto-prepare|rollout]"),
     }
 }
 
@@ -7566,28 +7626,34 @@ fn apply_prepared_node(
     path: &Path,
     candidate: &str,
     include_butler: bool,
+    when_idle: bool,
 ) -> ExitCode {
     if matches!(candidate, "-h" | "--help" | "help") {
-        println!("Usage: remuda daemon apply CANDIDATE_ID
-Apply the prepared daemon and its Butler candidate, when present. Use apply-node for the daemon alone.");
+        println!("Usage: remuda daemon apply CANDIDATE_ID [--when-idle]
+Apply the prepared daemon and its Butler candidate, when present. Use apply-node for the daemon alone.
+--when-idle requires guarded handover support in the running daemon and defers if work is still in flight.");
         return ExitCode::SUCCESS;
     }
     #[cfg(windows)]
     {
-        let _ = (server, path, include_butler);
+        let _ = (server, path, include_butler, when_idle);
         fail("prepared Node activation is available on Unix; Windows supports preparation only")
     }
     #[cfg(unix)]
-    with_existing_daemon(server, path, |path| match dist::candidate::activate::apply(
-        path,
-        candidate,
-        include_butler,
-    ) {
-        Ok(report) => {
-            println!("{report}");
-            ExitCode::SUCCESS
+    with_existing_daemon(server, path, |path| {
+        use remuda::reload::upgrade::Admission;
+        let admission = if when_idle {
+            Admission::WhenIdle
+        } else {
+            Admission::Manual
+        };
+        match dist::candidate::activate::apply(path, candidate, include_butler, admission) {
+            Ok(report) => {
+                println!("{report}");
+                ExitCode::SUCCESS
+            }
+            Err(error) => fail(error),
         }
-        Err(error) => fail(error),
     })
 }
 
@@ -7669,19 +7735,19 @@ fn prepare_daemon(args: &[&str]) -> ExitCode {
 fn daemon_binary_for_cli() -> Result<PathBuf, String> {
     let cli =
         std::env::current_exe().map_err(|error| format!("cannot find own binary: {error}"))?;
-    daemon::executable::companion_or_legacy(cli)
+    remuda_client_core::node_installation::companion_or_legacy(cli)
         .map_err(|error| format!("cannot inspect installed daemon: {error}"))
 }
 
 fn start_daemon(server: &str, path: &Path) -> Result<(), String> {
     let cli =
         std::env::current_exe().map_err(|error| format!("cannot find own binary: {error}"))?;
-    if daemon::executable::explicit_start_required(&cli) {
+    if remuda_client_core::node_installation::explicit_start_required(&cli) {
         return Err(format!(
             "no daemon running for {server:?}; start the node with `remuda -s {server} daemon start`"
         ));
     }
-    let executable = daemon::executable::companion_or_legacy(cli)
+    let executable = remuda_client_core::node_installation::companion_or_legacy(cli)
         .map_err(|error| format!("cannot inspect installed daemon: {error}"))?;
     start_daemon_binary(server, path, executable)
 }

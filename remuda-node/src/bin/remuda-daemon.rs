@@ -14,6 +14,22 @@ fn main() -> ExitCode {
         return exit;
     }
     match args.as_slice() {
+        #[cfg(unix)]
+        [verb] if verb == "_prepared-update-protocol" => {
+            println!("1");
+            return ExitCode::SUCCESS;
+        }
+        #[cfg(unix)]
+        [verb, id] if verb == "_run-prepared-update-job" => {
+            return match id
+                .to_str()
+                .ok_or("invalid update job ID".into())
+                .and_then(dist::rollout::run_worker)
+            {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(error) => fail(error),
+            };
+        }
         [flag] if flag == "--version" || flag == "-V" => {
             // Existing CLI upgrade probes read this prefix.
             println!("remuda {}", dist::BUILD_VERSION);

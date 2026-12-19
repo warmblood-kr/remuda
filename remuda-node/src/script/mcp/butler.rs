@@ -1,6 +1,6 @@
 //! Allowlisted MCP surface for an operator's private ChatGPT connection.
 
-use super::{handle_protocol, ok_reply, tool_error, tool_text};
+use super::{handle_protocol, ok_reply, serve_bounded, tool_error, tool_text};
 use crate::connection::local;
 use remuda_core::{
     protocol::{Request, Response},
@@ -8,11 +8,10 @@ use remuda_core::{
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
-use std::io::{self, BufRead, Read, Write};
+use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-const MAX_FRAME: u64 = 128 * 1024;
 const TIMEOUT: Duration = Duration::from_secs(8);
 const BUTLER: &str = "butler";
 const SUBJECT: &str = "ChatGPT task";
@@ -46,25 +45,7 @@ struct FollowUp {
 
 pub fn serve(socket: &Path) -> io::Result<()> {
     let connector = Connector::new(socket);
-    let mut input = io::stdin().lock();
-    let mut output = io::stdout().lock();
-    loop {
-        let mut line = String::new();
-        let count = input.by_ref().take(MAX_FRAME + 1).read_line(&mut line)?;
-        if count == 0 {
-            return Ok(());
-        }
-        if count as u64 > MAX_FRAME {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "MCP frame too large",
-            ));
-        }
-        if let Some(reply) = connector.handle(&line) {
-            writeln!(output, "{reply}")?;
-            output.flush()?;
-        }
-    }
+    serve_bounded(|line| connector.handle(line))
 }
 
 pub struct Connector {

@@ -18,10 +18,10 @@ end
 -- `remuda reload` asks every active mod before it hands the daemon over.
 -- daemon_reload_ready(state) returns nil when a reload is fine now, or a
 -- reason; a mod without it never blocks. One line per mod that says no.
-function remuda._daemon_reload_check()
+function remuda._daemon_reload_check(require_readiness)
   local names = {}
   for name, module in pairs(modules) do
-    if module.daemon_reload_ready and not module.stopped then
+    if not module.stopped and (require_readiness or module.daemon_reload_ready) then
       names[#names + 1] = name
     end
   end
@@ -29,7 +29,12 @@ function remuda._daemon_reload_check()
   local busy = {}
   for _, name in ipairs(names) do
     local module = modules[name]
-    local ok, reason = pcall(module.daemon_reload_ready, module.state)
+    local ok, reason
+    if module.daemon_reload_ready then
+      ok, reason = pcall(module.daemon_reload_ready, module.state)
+    else
+      ok, reason = true, "does not declare daemon_reload_ready"
+    end
     if not ok then
       busy[#busy + 1] = "mod " .. name .. ": daemon_reload_ready failed: " .. tostring(reason)
     elseif reason ~= nil then

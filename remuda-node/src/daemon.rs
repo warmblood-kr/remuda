@@ -1581,6 +1581,8 @@ fn spawn_ticker(
     sessions: Arc<SessionService>,
 ) {
     crate::distribution::prepare_schedule::start();
+    #[cfg(unix)]
+    crate::distribution::rollout::controller::start();
     let clock: Arc<dyn Clock> = Arc::new(SystemClock::new());
     let for_submit = Arc::clone(&clock);
     std::thread::spawn(move || {
@@ -1849,7 +1851,13 @@ fn catch_signals() -> std::io::Result<std::os::unix::net::UnixStream> {
     Ok(reader)
 }
 
-/// `Request::Reload`. A check starts a candidate, reports and stops it. A
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ReloadMode {
+    Manual,
+    Quiescent,
+}
+
+/// A check starts a candidate, reports and stops it. A
 /// reload hands this daemon's endpoint to the candidate; `true` means it
 /// took over, and this daemon exits once the answer is sent.
 fn reload(
@@ -1858,6 +1866,7 @@ fn reload(
     listener_task: &DaemonListenerControl,
     binary: &str,
     check: bool,
+    mode: ReloadMode,
 ) -> (Response, bool) {
     #[cfg(unix)]
     {
@@ -1897,14 +1906,32 @@ fn reload(
         };
         // Candidate startup can take seconds while the old image is still
         // admitting work. Observe readiness after it reports.
-        candidate.block(mods_busy(image));
+        let hold = match mode {
+            ReloadMode::Manual => {
+                candidate.block(mods_busy(image));
+                None
+            }
+            ReloadMode::Quiescent if candidate.report().blockers.is_empty() => {
+                match image.hold_for_reload() {
+                    Ok(hold) => Some(hold),
+                    Err(blockers) => {
+                        candidate.block(blockers);
+                        None
+                    }
+                }
+            }
+            ReloadMode::Quiescent => None,
+        };
         if check || !candidate.report().blockers.is_empty() {
             let report = candidate.abort();
             return (Response::Value(report.lines().join("\n")), false);
         }
         let mut lines = candidate.report().lines();
-        match cut_over(sessions, listener_task, candidate, deadlines.serving) {
+        match cut_over(sessions, listener_task, candidate, deadlines.serving, mode) {
             Ok(build) => {
+                if let Some(hold) = hold {
+                    hold.retire();
+                }
                 lines[0] = format!("reloaded: {build} now serves this socket");
                 eprintln!("remuda daemon: reloaded into {build}; this daemon exits");
                 (Response::Value(lines.join("\n")), true)
@@ -1919,12 +1946,63 @@ fn reload(
     }
     #[cfg(windows)]
     {
-        let _ = (image, sessions, listener_task, binary, check);
+        let _ = (image, sessions, listener_task, binary, check, mode);
         (
             Response::error("reload is not supported on Windows yet: sessions there have no host"),
             false,
         )
     }
+}
+
+fn handle_reload_request(
+    stream: &Stream,
+    image: &Image,
+    sessions: &SessionService,
+    listener_task: &DaemonListenerControl,
+    anti_entropy: &AntiEntropyTask,
+    request: Request,
+) -> std::io::Result<()> {
+    let (binary, check, mode) = match request {
+        Request::Reload { binary, check } => (binary, check, ReloadMode::Manual),
+        Request::ReloadQuiescent { binary, check } => (binary, check, ReloadMode::Quiescent),
+        _ => unreachable!("reload request dispatch"),
+    };
+    let Ok(_lifecycle) = LIFECYCLE_CHANGE.try_lock() else {
+        let reason = if SHUTTING_DOWN.load(Ordering::SeqCst) {
+            "daemon shutdown is in progress"
+        } else {
+            "another reload is already in progress"
+        };
+        return reply(stream, &Response::error(reason));
+    };
+    let (response, replaced) = reload(image, sessions, listener_task, &binary, check, mode);
+    let answered = reply(stream, &response);
+    if replaced {
+        // The candidate already owns the daemon endpoint. A caller
+        // disconnecting must not keep this image and its timers alive.
+        if let Err(error) = answered {
+            eprintln!("remuda daemon: reload: response could not reach the requester: {error}");
+        }
+        // Requests accepted before the pause still get their answers.
+        #[cfg(unix)]
+        {
+            let left = accept::Answering::wait_for_others(1, RELOAD_DRAIN_DEADLINE);
+            if left > 0 {
+                eprintln!(
+                    "remuda daemon: reload: {left} request(s) still waiting; they are told to ask the new daemon"
+                );
+            }
+        }
+        // What a clean stop ends: deferred replies still waiting, the
+        // processes Lua started, and the modules (stop hooks run).
+        if mode == ReloadMode::Manual {
+            reap_before_exit(image, true);
+        }
+        // The candidate owns the socket now: never unlink it here.
+        anti_entropy.stop_and_join();
+        std::process::exit(0);
+    }
+    answered
 }
 
 /// Why mods say a reload must wait: each mod's `daemon_reload_ready`.
@@ -1962,6 +2040,7 @@ fn cut_over(
     listener_task: &DaemonListenerControl,
     candidate: crate::daemon::reload::Candidate,
     serving: std::time::Duration,
+    mode: ReloadMode,
 ) -> Result<String, String> {
     let (Some(gate), Some(&lock)) = (accept_gate(), SOCKET_LOCK_FD.get()) else {
         candidate.abort();
@@ -1971,6 +2050,14 @@ fn cut_over(
     let hosting = sessions.hosts();
     let drained = hosting.drain(RELOAD_DRAIN_DEADLINE);
     if drained.left > 0 {
+        if mode == ReloadMode::Quiescent {
+            hosting.reopen();
+            candidate.abort();
+            return Err(format!(
+                "{} host operation(s) still in progress",
+                drained.left
+            ));
+        }
         eprintln!(
             "remuda daemon: reload: {} host-backed act(s) still running; the next daemon resolves them",
             drained.left
@@ -2087,7 +2174,7 @@ fn reap_processes_before_exit(image: &Image) {
 fn reap_before_exit(image: &Image, reloaded: bool) {
     image.finish_pending_replies(reloaded);
     let _ = image.eval(
-        "for _, id in ipairs(remuda.processes()) do remuda._process_killpg(id) end",
+        crate::script::image::REAP_PROCESSES,
         Some("@remuda/shutdown-reap"),
     );
     image.stop_modules_bounded();
@@ -2279,46 +2366,19 @@ fn handle_request(
             let response = Response::Value("[]".into());
             reply(&stream, &response)
         }
-        Request::Reload { binary, check } => {
-            let Ok(_lifecycle) = LIFECYCLE_CHANGE.try_lock() else {
-                let reason = if SHUTTING_DOWN.load(Ordering::SeqCst) {
-                    "daemon shutdown is in progress"
-                } else {
-                    "another reload is already in progress"
-                };
-                return reply(&stream, &Response::error(reason));
-            };
-            let (response, replaced) = reload(image, sessions, &listener_task, &binary, check);
-            let answered = reply(&stream, &response);
-            if replaced {
-                // The candidate already owns the daemon endpoint. A caller
-                // disconnecting must not keep this image and its timers alive.
-                if let Err(error) = answered {
-                    eprintln!(
-                        "remuda daemon: reload: response could not reach the requester: {error}"
-                    );
-                }
-                // Requests accepted before the pause still get their answers.
-                #[cfg(unix)]
-                {
-                    let left = accept::Answering::wait_for_others(1, RELOAD_DRAIN_DEADLINE);
-                    if left > 0 {
-                        eprintln!(
-                            "remuda daemon: reload: {left} request(s) still waiting; they are told to ask the new daemon"
-                        );
-                    }
-                }
-                // What a clean stop ends: deferred replies still waiting, the
-                // processes Lua started, and the modules (stop hooks run).
-                reap_before_exit(image, true);
-                // The candidate owns the socket now: never unlink it here.
-                anti_entropy.stop_and_join();
-                std::process::exit(0);
-            }
-            answered
+        request @ (Request::Reload { .. } | Request::ReloadQuiescent { .. }) => {
+            handle_reload_request(
+                &stream,
+                image,
+                sessions,
+                &listener_task,
+                &anti_entropy,
+                request,
+            )
         }
 
-        Request::ClusterRegistrySync { .. }
+        Request::ClusterPreparedUpdate(_)
+        | Request::ClusterRegistrySync { .. }
         | Request::ClusterRegistryUpdate { .. }
         | Request::ClusterOperatorGrant { .. }
         | Request::ClusterVfsIndexSync { .. }

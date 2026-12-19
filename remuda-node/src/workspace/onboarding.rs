@@ -1,57 +1,14 @@
 //! Read-only readiness shared by the local workspace entry points.
 
-use crate::{connection, daemon, distribution};
-use remuda_core::protocol::{Request, Response};
-use std::{io, path::Path, time::Duration};
+use crate::{connection, distribution};
+use std::path::Path;
 
 pub const CLI_ENV: &str = "REMUDA_WORKSPACE_CLI";
 
-pub enum LocalNode {
-    Running(Option<String>),
-    Stopped,
-    Missing,
-    Unknown(String),
-}
-
-impl LocalNode {
-    pub fn description(&self) -> &str {
-        match self {
-            Self::Running(Some(build)) => build,
-            Self::Running(None) => "Running (version unavailable)",
-            Self::Stopped => "Installed, not running",
-            Self::Missing => "Not installed",
-            Self::Unknown(reason) => reason,
-        }
-    }
-}
+pub use remuda_client_core::node_installation::{LocalAction, LocalNode};
 
 pub fn local_node(socket: &Path, cli: Option<&Path>) -> LocalNode {
-    let connection =
-        connection::local::request_with_timeout(socket, &Request::Version, Duration::from_secs(1));
-    match connection {
-        Ok(Response::Value(build)) => LocalNode::Running(Some(build)),
-        Ok(Response::Error(reason)) if reason == remuda_client_core::local::EMPTY_REPLY_ERROR => {
-            LocalNode::Unknown(reason)
-        }
-        Ok(_) => LocalNode::Running(None),
-        Err(error) if connection::ipc::may_start_daemon(socket, &error) => {
-            match cli.map(daemon::executable::companion) {
-                Some(Ok(Some(_))) => LocalNode::Stopped,
-                Some(Ok(None)) if cli.is_some_and(daemon::executable::explicit_start_required) => {
-                    LocalNode::Missing
-                }
-                Some(Ok(None)) => LocalNode::Stopped,
-                Some(Err(error)) => {
-                    LocalNode::Unknown(format!("Cannot check the installation: {error}"))
-                }
-                None => LocalNode::Unknown("Cannot locate the Remuda CLI".into()),
-            }
-        }
-        Err(error) if error.kind() == io::ErrorKind::TimedOut => {
-            LocalNode::Unknown("The local daemon did not respond".into())
-        }
-        Err(error) => LocalNode::Unknown(format!("Cannot connect to the local daemon: {error}")),
-    }
+    remuda_client_core::node_installation::local_node(distribution::BUILD_VERSION, socket, cli)
 }
 
 pub fn desktop_cli() -> Option<std::path::PathBuf> {
@@ -67,31 +24,6 @@ pub fn desktop_cli() -> Option<std::path::PathBuf> {
         .map(std::path::PathBuf::from)
         .chain(std::iter::once(sibling))
         .find(|path| path.is_absolute() && path.is_file())
-}
-
-#[derive(Clone, Copy)]
-pub enum LocalAction {
-    Install,
-    Start,
-}
-
-impl LocalAction {
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Install => "Install and start local daemon",
-            Self::Start => "Start local daemon",
-        }
-    }
-}
-
-impl LocalNode {
-    pub fn action(&self) -> Option<LocalAction> {
-        match self {
-            Self::Missing => Some(LocalAction::Install),
-            Self::Stopped => Some(LocalAction::Start),
-            _ => None,
-        }
-    }
 }
 
 /// Apply the user's decision through the regular selected-installation commands.
@@ -149,6 +81,8 @@ pub struct UpdateStatus {
     pub running_butler: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_prepare: Option<crate::distribution::prepare_schedule::PrepareStatus>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rollout: Option<crate::distribution::RolloutOverview>,
     pub activation: Option<String>,
     pub components: Vec<UpdateRow>,
 }

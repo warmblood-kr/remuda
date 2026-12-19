@@ -15,6 +15,25 @@ pub mod browser;
 pub mod candidate;
 pub(crate) mod download;
 pub mod prepare_schedule;
+#[cfg(unix)]
+pub mod rollout;
+
+#[derive(serde::Deserialize, serde::Serialize)]
+pub struct RolloutOverview {
+    pub paused: bool,
+    #[serde(default)]
+    pub follow_releases: bool,
+    pub verified: usize,
+    pub targets: Vec<RolloutTargetOverview>,
+    pub message: Option<String>,
+}
+
+#[derive(serde::Deserialize, serde::Serialize)]
+pub struct RolloutTargetOverview {
+    pub node: String,
+    pub daemon_build: String,
+    pub butler_release: Option<String>,
+}
 
 /// CI injects the full version (including a nightly suffix); a local `cargo
 /// build` falls back to the manifest.
