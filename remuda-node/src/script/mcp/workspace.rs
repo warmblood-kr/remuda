@@ -6,7 +6,20 @@ mod tools;
 use super::{handle_protocol, ok_reply, serve_bounded, tool_error, tool_text};
 use profile::Profile;
 use serde_json::{json, Value};
-use std::{io, path::Path};
+use std::{
+    io,
+    path::{Path, PathBuf},
+};
+
+/// Locate the operator's default MCP publication manifest.
+pub fn publish_config_path() -> Option<PathBuf> {
+    crate::platform::storage::user_file_path_for(
+        crate::platform::storage::Kind::Config,
+        "mcp-publish.json",
+        cfg!(windows),
+        &|name| std::env::var_os(name),
+    )
+}
 
 pub fn serve(socket: &Path, settings: &Path) -> io::Result<()> {
     let profile = Profile::load(settings)?;

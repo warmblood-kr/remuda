@@ -55,6 +55,8 @@ mod agent;
 mod browser;
 #[path = "remuda/butler_tunnel.rs"]
 mod butler_tunnel;
+#[path = "remuda/cluster_publish.rs"]
+mod cluster_publish;
 #[path = "remuda/component_inventory.rs"]
 mod component_inventory;
 #[path = "remuda/onboarding.rs"]
@@ -1466,6 +1468,11 @@ enum ClusterCommand {
         yes: bool,
     },
     Remote(Option<String>),
+    PublishMcp {
+        config: Option<String>,
+        adapter: Option<String>,
+        check: bool,
+    },
     ListenOff,
     Listen {
         bind_addr: Option<std::net::SocketAddr>,
@@ -1564,6 +1571,12 @@ fn cluster_cli_spec() -> remuda::cli_parse::Spec {
                 vec![], vec![option("yes", None, "Confirm without prompting", false)], "remuda cluster leave [--yes]"),
             verb("remote", "Attach to a remote session, or show the remote session picker. Example: remuda cluster remote node/session",
                 vec![arg("TARGET", "Optional NODE or NODE/SESSION; node may be an id or alias", false, false)], vec![], "remuda cluster remote [NODE[/SESSION]]"),
+            verb("publish", "Publish the selected cluster workspace over authenticated MCP. Example: remuda cluster publish mcp",
+                vec![arg("INTERFACE", "Publication interface (mcp)", false, true)], vec![
+                    option("config", Some("FILE"), "Use this MCP publication manifest", false),
+                    option("adapter", Some("FILE"), "Use this absolute Remuda Tunnel publisher binary", false),
+                    option("check", None, "Verify the configuration and workspace without starting a listener", false),
+                ], "remuda cluster publish mcp [--config FILE] [--adapter FILE] [--check]"),
             verb("listen", "Manage the cluster listener. Example: remuda cluster listen --bind 127.0.0.1",
                 vec![], vec![
                     option("off", None, "Stop the cluster listener", false),
@@ -1758,6 +1771,14 @@ fn parse_cluster_values(
         "remote" => Ok(ClusterCommand::Remote(
             cluster_value(values, "TARGET").map(str::to_owned),
         )),
+        "publish" => match cluster_value(values, "INTERFACE") {
+            Some("mcp") => Ok(ClusterCommand::PublishMcp {
+                config: cluster_value(values, "config").map(str::to_owned),
+                adapter: cluster_value(values, "adapter").map(str::to_owned),
+                check: cli_flag(values, "check"),
+            }),
+            _ => Err("expected the mcp publication interface".into()),
+        },
         "listen" => {
             let off = cli_flag(values, "off");
             let bind_addr = cluster_value(values, "bind")
@@ -1941,6 +1962,11 @@ fn cluster_command(server: &str, path: &Path, args: &[&str]) -> ExitCode {
         ClusterCommand::Remote(target) => with_existing_daemon(server, path, |path| {
             workspace_tui::open_cluster(server, path, target.as_deref())
         }),
+        ClusterCommand::PublishMcp {
+            config,
+            adapter,
+            check,
+        } => cluster_publish::mcp(server, config.as_deref(), adapter.as_deref(), check),
         ClusterCommand::ListenOff => cluster_listen_off(server, path),
         ClusterCommand::Listen {
             bind_addr,
@@ -5201,6 +5227,25 @@ mod cluster_cli_tests {
             parse_cluster_command(&["listen", "--off"]),
             ClusterCommand::ListenOff
         );
+    }
+
+    #[test]
+    fn publish_mcp_uses_the_configured_manifest_and_supports_a_check() {
+        assert_eq!(
+            parse_cluster_command(&["publish", "mcp", "--config", "workspace.json", "--check"]),
+            ClusterCommand::PublishMcp {
+                config: Some("workspace.json".into()),
+                adapter: None,
+                check: true,
+            }
+        );
+        assert!(matches!(
+            parse_cluster_command(&["publish", "unknown"]),
+            ClusterCommand::Invalid { .. }
+        ));
+        let usage = cluster_usage("publish");
+        assert!(usage.contains("remuda cluster publish mcp"));
+        assert!(usage.contains("--adapter FILE"));
     }
 
     #[test]
