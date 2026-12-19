@@ -1,0 +1,34 @@
+name: Compare native cluster timing (diagnostic only)
+on:
+  push:
+    branches: [ci/compare-1359-cluster-timing]
+permissions:
+  contents: read
+env:
+  CARGO_TERM_COLOR: always
+  REMUDA_NO_TUI_INSTALL_PROMPT: '1'
+jobs:
+  cluster-x64:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - lane: base
+            revision: 0dbfb6a91ae4e98825bfe1d33d0c1cfa54b9b89b
+          - lane: candidate
+            revision: 6fec87660ac17b485dd18c590ddd83a148195e7d
+    name: ${{ matrix.lane }} complete cluster target
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ matrix.revision }}
+          persist-credentials: false
+      - name: Run all cluster cases with one fixture at a time
+        env:
+          RUST_TEST_THREADS: '1'
+        run: |
+          git rev-parse HEAD
+          test_tmp=$(mktemp -d /tmp/rn.XXXXXX)
+          TMPDIR="$test_tmp" cargo test -p remuda-node --test cluster_remote --no-fail-fast
