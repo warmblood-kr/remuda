@@ -7518,8 +7518,14 @@ fn report_started_daemon(server: &str, path: &Path) {
     }
 }
 
+#[cfg(unix)]
+#[path = "remuda/rollout_cli.rs"]
+mod rollout_cli;
+
 fn daemon_command(server: &str, path: &Path, args: &[&str]) -> ExitCode {
     match args {
+        #[cfg(unix)]
+        ["rollout", options @ ..] => rollout_cli::run(options),
         ["-h" | "--help" | "help"] => {
             println!("Usage: remuda [-s SERVER] daemon [start|install|upgrade|prepare|apply|apply-node|apply-butler|auto-prepare]\nStart the installed daemon explicitly. Combined legacy installs also support the foreground daemon without a subcommand.");
             ExitCode::SUCCESS

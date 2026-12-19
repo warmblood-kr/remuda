@@ -115,3 +115,26 @@ Updates exposes the same controls and shows the exact prepared versions. On
 Unix, the operator can apply the selected candidate from Updates or the CLI.
 An interrupted activation stays visible while its prior sessions and running
 components are being verified.
+
+### One target through a cluster coordinator
+
+On Unix, set `remuda daemon rollout allow COORDINATOR` locally on a target
+before that authenticated node can act as its update coordinator. This grant
+applies to prepared updates. It accepts a peer alias or fingerprint and
+stores the resolved identity. `remuda daemon rollout off` removes the grant
+for subsequent requests and for jobs that have yet to begin.
+
+From the coordinator, `remuda daemon rollout prepared TARGET` shows the
+target's scheduled selection. Submit that exact selection with
+`remuda daemon rollout start TARGET JOB_ID CANDIDATE_ID NODE_BUILD [BUTLER_RELEASE]`.
+Use a unique job ID with 32 lowercase hexadecimal characters. A successful
+submission records acceptance. Check the result with
+`remuda daemon rollout status TARGET JOB_ID`. A busy target leaves the job
+accepted with its reason. Repeat the same start request to advance or recover
+the job. An applying or unverified job's recovery checks live state without
+running the update again. A second job with different parameters cannot use
+the same ID.
+
+A target reports `Applied` after observing the expected running build, the
+installed Node components, the prior session identities, and the active
+Butler release. This target command does not select the next cluster node.

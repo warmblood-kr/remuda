@@ -130,6 +130,15 @@ fn apply_node(
     }
 }
 
+pub(in crate::distribution) fn verify_live_installation(
+    socket: &Path,
+    installed: &Path,
+    candidate: &PreparedNode,
+) -> Result<(), String> {
+    verify_installed(installed, candidate)?;
+    verify_running(socket, candidate)
+}
+
 fn verify_installed(path: &Path, candidate: &PreparedNode) -> Result<(), String> {
     let probe = crate::platform::process::run_version_probe(path)?;
     let build = std::str::from_utf8(&probe.stdout)
@@ -170,7 +179,11 @@ fn check_archive(candidate: &PreparedNode) -> Result<(), String> {
     Ok(())
 }
 
-fn preflight(socket: &Path, candidate: &PreparedNode, admission: Admission) -> Result<(), String> {
+pub(in crate::distribution) fn preflight(
+    socket: &Path,
+    candidate: &PreparedNode,
+    admission: Admission,
+) -> Result<(), String> {
     let binary = candidate
         .daemon
         .to_str()

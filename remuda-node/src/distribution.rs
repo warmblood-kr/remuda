@@ -15,6 +15,8 @@ pub mod browser;
 pub mod candidate;
 pub(crate) mod download;
 pub mod prepare_schedule;
+#[cfg(unix)]
+pub mod rollout;
 
 /// CI injects the full version (including a nightly suffix); a local `cargo
 /// build` falls back to the manifest.
