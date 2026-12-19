@@ -4349,6 +4349,7 @@ fn handle_new(
             &crate::session::host::hosted::NewHosted {
                 name: &name,
                 session_id: &session_id,
+                recovery_instance: None,
                 command: &command,
                 size,
                 cwd: cwd.as_deref(),

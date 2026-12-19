@@ -623,8 +623,26 @@ fn a_new_daemon_resolves_an_old_act_by_key_before_new_input_without_replay() {
 
 #[test]
 fn teardown_retires_an_entry_whose_host_was_stopped_before_a_crash() {
+    use crate::session::recovery::{Journal, Phase as RecoveryPhase, Slot};
+
     let mut fixture = Fixture::new();
     let session = adapter(&fixture.root);
+    let directory = fixture.root.join("recovery");
+    let journal = || Journal::open(&directory).unwrap();
+    let slot = Slot {
+        name: session.name.clone(),
+        session: session.identity.session.clone(),
+        instance: session.identity.instance.clone(),
+        host: session.identity.host,
+        provider: "codex".into(),
+        conversation: "dce31ff2-7598-4ef6-9f7b-bcc39604f3d9".into(),
+        phase: RecoveryPhase::Stopping,
+    };
+    assert!(journal().begin(&slot).unwrap());
+    assert!(!journal()
+        .reconcile_stop(&slot, &session.owner.index().unwrap())
+        .unwrap());
+
     session.terminate().unwrap();
     eventually("exit published", || {
         let index = session.owner.index().ok()?;
@@ -642,17 +660,37 @@ fn teardown_retires_an_entry_whose_host_was_stopped_before_a_crash() {
         .then_some(())?;
         matches!(client.request(&Request::Stop), Ok(Response::Ok)).then_some(())
     });
+    assert!(!journal()
+        .reconcile_stop(&slot, &session.owner.index().unwrap())
+        .unwrap());
+    assert!(!journal().claim(&slot.name, &slot.instance, "next").unwrap());
     let host = fixture.host.as_mut().unwrap();
     eventually("host exited", || host.0.try_wait().ok().flatten());
     // A new daemon finds no listener and still retires the settled entry.
     let fresh = adapter(&fixture.root);
     fresh.teardown(Duration::from_secs(10)).unwrap();
-    assert!(!fresh
-        .owner
-        .index()
-        .unwrap()
-        .entries
-        .contains_key("synthetic"));
+    let index = fresh.owner.index().unwrap();
+    assert!(!index.entries.contains_key(&slot.name));
+
+    let mut wrong = slot.clone();
+    wrong.host = [0xff; 16];
+    assert!(!journal().reconcile_stop(&wrong, &index).unwrap());
+    let mut missing = index.clone();
+    missing.tombstones.clear();
+    assert!(!journal().reconcile_stop(&slot, &missing).unwrap());
+    let mut abandoned = index.clone();
+    abandoned.tombstones.back_mut().unwrap().generation = 0;
+    assert!(!journal().reconcile_stop(&slot, &abandoned).unwrap());
+
+    assert!(journal().reconcile_stop(&slot, &index).unwrap());
+    assert!(journal().claim(&slot.name, &slot.instance, "next").unwrap());
+    assert!(!journal()
+        .claim(&slot.name, &slot.instance, "racer")
+        .unwrap());
+    let record = journal().find(&slot.name).unwrap().unwrap();
+    assert_eq!(record.session, slot.session);
+    assert_eq!(record.conversation, slot.conversation);
+    assert_eq!(record.phase, RecoveryPhase::Starting("next".into()));
 }
 
 #[test]

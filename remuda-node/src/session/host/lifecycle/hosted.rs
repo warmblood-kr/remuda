@@ -248,6 +248,7 @@ fn boot_namespaces_keep_inventory_paths_distinct() {
 pub struct NewHosted<'a> {
     pub name: &'a str,
     pub session_id: &'a str,
+    pub recovery_instance: Option<&'a str>,
     pub command: &'a [String],
     pub size: Size,
     pub cwd: Option<&'a str>,
@@ -1037,10 +1038,16 @@ impl Hosts {
             return Err(reason);
         }
         let raw = serde_json::to_string(&launch).map_err(|e| e.to_string())?;
+        let instance = match request.recovery_instance {
+            Some(reserved) => reserved.to_owned(),
+            None => hex(&random::<16>()?),
+        };
+        remuda_core::session::StartIdentity::new(request.session_id, &instance)
+            .map_err(|error| error.to_string())?;
         let identity = HostIdentity {
             host: random()?,
             session: request.session_id.to_owned(),
-            instance: hex(&random::<16>()?),
+            instance,
         };
         let launch_id = random()?;
         let nonce = random()?;

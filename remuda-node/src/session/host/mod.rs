@@ -10,6 +10,8 @@ mod terminal;
 /// A host's answer to a reclaim, for the daemon's reload rollback.
 #[cfg(unix)]
 pub(crate) use endpoint::remote::{inline, Announced};
+#[cfg(all(test, unix))]
+pub(in crate::session) use inventory::model::Index as RecoveryInventory;
 #[cfg(unix)]
 pub(crate) use lifecycle::hosted;
 #[cfg(windows)]
