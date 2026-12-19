@@ -138,6 +138,35 @@ pub fn post_check(
             }
         }
     }
+    ok &= check_sessions(socket, report, before.sessions.as_ref(), &mut lines);
+    match config_status(socket, config_deadline) {
+        Config::Loaded => lines.push("init.lua: loaded".into()),
+        Config::Failed(error) if before.config_error.as_deref() == Some(error.as_str()) => {
+            lines.push(format!(
+                "init.lua failed, as it did before the reload: {error}"
+            ));
+        }
+        Config::Failed(error) => {
+            ok = false;
+            lines.push(format!("init.lua failed in the new daemon: {error}"));
+        }
+        Config::Loading => {
+            lines.push(format!(
+                "init.lua: still loading after {} s",
+                config_deadline.as_secs()
+            ));
+        }
+        Config::Unknown(why) => lines.push(format!("init.lua: status unknown ({why})")),
+    }
+    PostCheck { lines, ok }
+}
+
+fn check_sessions(
+    socket: &Path,
+    report: &str,
+    before: Option<&SessionBaseline>,
+    lines: &mut Vec<String>,
+) -> bool {
     // `host NAME: now BUILD; candidate sees BUILD`, or `now unreachable`
     // for a host that was already gone before the reload.
     let moved: Vec<(&str, bool)> = report
@@ -165,18 +194,16 @@ pub fn post_check(
                 .iter()
                 .filter_map(|(name, unreachable)| (!unreachable).then_some(*name))
                 .collect();
-            let replaced = before.sessions.as_ref().map_or_else(Vec::new, |baseline| {
+            let replaced = before.map_or_else(Vec::new, |baseline| {
                 baseline.replaced(&moved_names, &sessions)
             });
             if !replaced.is_empty() {
-                ok = false;
                 lines.push(format!(
                     "sessions replaced during reload: {}",
                     replaced.join(", ")
                 ));
             }
             if !missing.is_empty() {
-                ok = false;
                 lines.push(format!("sessions missing or dead: {}", missing.join(", ")));
             } else if replaced.is_empty() {
                 if gone_before.is_empty() {
@@ -190,32 +217,13 @@ pub fn post_check(
                     ));
                 }
             }
+            missing.is_empty() && replaced.is_empty()
         }
         other => {
-            ok = false;
             lines.push(format!("sessions: the daemon answered {other:?}"));
+            false
         }
     }
-    match config_status(socket, config_deadline) {
-        Config::Loaded => lines.push("init.lua: loaded".into()),
-        Config::Failed(error) if before.config_error.as_deref() == Some(error.as_str()) => {
-            lines.push(format!(
-                "init.lua failed, as it did before the reload: {error}"
-            ));
-        }
-        Config::Failed(error) => {
-            ok = false;
-            lines.push(format!("init.lua failed in the new daemon: {error}"));
-        }
-        Config::Loading => {
-            lines.push(format!(
-                "init.lua: still loading after {} s",
-                config_deadline.as_secs()
-            ));
-        }
-        Config::Unknown(why) => lines.push(format!("init.lua: status unknown ({why})")),
-    }
-    PostCheck { lines, ok }
 }
 
 enum Config {
