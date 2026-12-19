@@ -24,30 +24,43 @@ impl HostSession {
         }
     }
 
-    pub(crate) fn prepare_inline(self: Arc<Self>, input: InlineInput) -> Option<Prepared> {
-        let index = self.owner.index().ok()?;
+    pub(crate) fn prepare_inline(
+        self: Arc<Self>,
+        input: InlineInput,
+    ) -> std::result::Result<Prepared, &'static str> {
+        let refused = "host_prepare_refused";
+        let index = self.owner.index().map_err(|_| refused)?;
         if crate::session::host::lifecycle::recovery::remote_input_disabled(
-            self.entry(&index).ok()?,
+            self.entry(&index).map_err(|_| refused)?,
         ) || index.fence().writer() != self.owner.writer()
         {
-            return None;
+            return Err(refused);
         }
         let mut controller =
-            Client::open_inline(&self.endpoint, Role::Control, self.identity.clone()).ok()?;
+            Client::open_inline(&self.endpoint, Role::Control, self.identity.clone()).map_err(
+                |error| match error.kind() {
+                    io::ErrorKind::Unsupported => "host_inline_unsupported",
+                    _ => refused,
+                },
+            )?;
         if !matches!(
-            controller.acquire(self.owner.writer()).ok()?,
+            controller
+                .acquire(self.owner.writer())
+                .map_err(|_| refused)?,
             Response::Granted { .. }
         ) {
-            return None;
+            return Err(refused);
         }
         let attempt = input.attempt;
         if !matches!(
-            controller.request(&Request::PrepareInline { input }).ok()?,
+            controller
+                .request(&Request::PrepareInline { input })
+                .map_err(|_| refused)?,
             Response::Ok
         ) {
-            return None;
+            return Err(refused);
         }
-        Some(Prepared {
+        Ok(Prepared {
             host: self,
             controller,
             attempt,

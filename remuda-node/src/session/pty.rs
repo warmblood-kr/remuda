@@ -463,17 +463,40 @@ pub(crate) fn require_screen(needs_redraw: bool) -> Result<()> {
     }
     Ok(())
 }
+/// A child-issued RIS establishes the state of every cell and mode, but a
+/// blank reset alone gives an operator no evidence of a repaint.
+#[derive(Default, PartialEq)]
+pub(crate) enum Recovery {
+    #[default]
+    Ready,
+    Lost,
+    AwaitingPaint,
+}
+impl Recovery {
+    pub(crate) fn reset(&mut self) {
+        if self.pending() {
+            *self = Self::AwaitingPaint;
+        }
+    }
+    pub(crate) fn pending(&self) -> bool {
+        *self != Self::Ready
+    }
+    pub(crate) fn restored(&self, screen: &vt100::Screen) -> bool {
+        *self == Self::AwaitingPaint && !screen.contents().trim().is_empty()
+    }
+}
+
 /// vt100 callbacks that retain only the bounded typed status.
 #[derive(Default)]
 struct StatusCallbacks {
     tracker: Tracker,
-    needs_redraw: bool,
+    recovery: Recovery,
     replies: std::collections::VecDeque<Vec<u8>>,
 }
 
 impl vt100::Callbacks for StatusCallbacks {
     fn reset(&mut self, _: &mut vt100::Screen) {
-        self.needs_redraw = false;
+        self.recovery.reset();
         self.tracker = Tracker::default();
     }
 
@@ -739,9 +762,12 @@ fn process_reader_chunk(
     match screen.lock() {
         Ok(mut parser) => {
             let size = parser.screen().size();
-            let was_degraded = parser.callbacks().needs_redraw;
+            let was_degraded = parser.callbacks().recovery.pending();
             if !guard_parser(&mut parser, "output", size, |parser| {
                 process_output(parser, bytes, scrollback_total);
+                if parser.callbacks().recovery.restored(parser.screen()) {
+                    parser.callbacks_mut().recovery = Recovery::Ready;
+                }
             }) {
                 scrollback_total.store(0, Ordering::Relaxed);
             }
@@ -755,7 +781,7 @@ fn process_reader_chunk(
             let generation = output_version
                 .fetch_add(1, Ordering::SeqCst)
                 .wrapping_add(1);
-            if was_degraded && !parser.callbacks().needs_redraw {
+            if was_degraded && !parser.callbacks().recovery.pending() {
                 trace_terminal("parser_recovered_from_ris", size, generation);
             }
         }
@@ -819,7 +845,7 @@ fn guard_parser(
         cols,
         SCROLLBACK_ROWS,
         StatusCallbacks {
-            needs_redraw: true,
+            recovery: Recovery::Lost,
             ..StatusCallbacks::default()
         },
     );
@@ -999,7 +1025,7 @@ impl AgentProcess for PtyAgent {
 
     fn screen_text(&mut self) -> Result<String> {
         let parser = self.screen.lock().map_err(|_| io("screen lock poisoned"))?;
-        require_screen(parser.callbacks().needs_redraw)?;
+        require_screen(parser.callbacks().recovery.pending())?;
         Ok(parser.screen().contents())
     }
 
@@ -1008,7 +1034,7 @@ impl AgentProcess for PtyAgent {
     /// modes, which a just-attached terminal needs even if the child is idle.
     fn screen_bytes(&mut self) -> Result<Vec<u8>> {
         let parser = self.screen.lock().map_err(|_| io("screen lock poisoned"))?;
-        require_screen(parser.callbacks().needs_redraw)?;
+        require_screen(parser.callbacks().recovery.pending())?;
         Ok(parser.screen().state_formatted())
     }
 
@@ -1055,13 +1081,13 @@ impl AgentProcess for PtyAgent {
     /// it — this is the path that actually keeps colour. See docs/steps/020, 023.
     fn screen_cells(&mut self) -> Result<Vec<Vec<StyledCell>>> {
         let parser = self.screen.lock().map_err(|_| io("screen lock poisoned"))?;
-        require_screen(parser.callbacks().needs_redraw)?;
+        require_screen(parser.callbacks().recovery.pending())?;
         Ok(styled_cells(parser.screen(), self.size))
     }
 
     fn screen_cells_at(&mut self, scrollback: usize) -> Result<Vec<Vec<StyledCell>>> {
         let mut parser = self.screen.lock().map_err(|_| io("screen lock poisoned"))?;
-        require_screen(parser.callbacks().needs_redraw)?;
+        require_screen(parser.callbacks().recovery.pending())?;
         Ok(with_scrollback(parser.screen_mut(), scrollback, |screen| {
             styled_cells(screen, self.size)
         }))
@@ -1085,7 +1111,7 @@ impl AgentProcess for PtyAgent {
 
     fn row_wrapped_at(&mut self, scrollback: usize) -> Result<Vec<bool>> {
         let mut parser = self.screen.lock().map_err(|_| io("screen lock poisoned"))?;
-        require_screen(parser.callbacks().needs_redraw)?;
+        require_screen(parser.callbacks().recovery.pending())?;
         Ok(with_scrollback(parser.screen_mut(), scrollback, |screen| {
             (0..self.size.rows())
                 .map(|row| screen.row_wrapped(row))
@@ -1127,7 +1153,7 @@ impl AgentProcess for PtyAgent {
 
     fn cursor(&mut self) -> Result<Cursor> {
         let parser = self.screen.lock().map_err(|_| io("screen lock poisoned"))?;
-        require_screen(parser.callbacks().needs_redraw)?;
+        require_screen(parser.callbacks().recovery.pending())?;
         let screen = parser.screen();
         let (row, col) = display_cursor(screen);
         Ok(Cursor {
@@ -1936,7 +1962,11 @@ mod input_writer_tests {
         );
         feed(b"\x1b");
         assert!(capture().is_err());
-        feed(b"c\x1b[?2004h\x1b[24;78Hok");
+        feed(b"c");
+        assert!(capture().is_err());
+        feed(b"\x1b[?2004h\x1b[24;78H");
+        assert!(capture().is_err());
+        feed(b"ok");
         let snapshot = capture().unwrap().snapshot;
         assert_eq!(snapshot.cells[23][77].text, "o");
         assert_eq!((snapshot.cursor.row, snapshot.cursor.col), (23, 79));
@@ -2243,7 +2273,7 @@ fn capture_snapshot(
     scrollback: usize,
 ) -> Result<VersionedSnapshot> {
     let mut parser = screen.lock().map_err(|_| io("screen lock poisoned"))?;
-    require_screen(parser.callbacks().needs_redraw)?;
+    require_screen(parser.callbacks().recovery.pending())?;
     let screen = parser.screen_mut();
     let previous = screen.scrollback();
     screen.set_scrollback(usize::MAX);

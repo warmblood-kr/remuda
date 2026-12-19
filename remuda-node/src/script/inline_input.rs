@@ -35,8 +35,10 @@ mod hosted {
 
     struct Ticket(Phase);
 
+    type Preparation = std::result::Result<Prepared, &'static str>;
+
     enum Phase {
-        Preparing(Receiver<Option<Prepared>>),
+        Preparing(Receiver<Preparation>),
         Ready(Box<Prepared>),
         Awaiting(Receiver<Outcome>),
         Done(Outcome),
@@ -48,8 +50,9 @@ mod hosted {
         fn update(&mut self) {
             match &self.0 {
                 Phase::Preparing(receive) => match receive.try_recv() {
-                    Ok(Some(prepared)) => self.0 = Phase::Ready(Box::new(prepared)),
-                    Ok(None) | Err(TryRecvError::Disconnected) => {
+                    Ok(Ok(prepared)) => self.0 = Phase::Ready(Box::new(prepared)),
+                    Ok(Err(reason)) => self.0 = Phase::Done(Outcome::Refused(reason)),
+                    Err(TryRecvError::Disconnected) => {
                         self.0 = Phase::Done(Outcome::Refused("host_prepare_refused"));
                     }
                     Err(TryRecvError::Empty) => (),
@@ -146,7 +149,10 @@ mod hosted {
                     let hosting = prepare_hosting.clone();
                     let receive = PREPARATION
                         .run("inline-input-prepare", move || {
-                            hosting.inline_host(&name, &instance)?.prepare_inline(input)
+                            hosting
+                                .inline_host(&name, &instance)
+                                .ok_or("host_prepare_refused")?
+                                .prepare_inline(input)
                         })
                         .map_err(mlua::Error::runtime)?;
                     Ok(Ticket(Phase::Preparing(receive)))

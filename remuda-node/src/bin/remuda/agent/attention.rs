@@ -8,7 +8,7 @@ use std::{path::PathBuf, time::Duration};
 
 pub(super) struct Reporter {
     endpoint: PathBuf,
-    pending: [bool; 2],
+    pending: [bool; 3],
 }
 
 impl Reporter {
@@ -16,7 +16,7 @@ impl Reporter {
         let endpoint = PathBuf::from(std::env::var_os("REMUDA_ATTENTION_SOCKET")?);
         endpoint.is_absolute().then_some(Self {
             endpoint,
-            pending: [false; 2],
+            pending: [false; 3],
         })
     }
 
@@ -24,6 +24,7 @@ impl Reporter {
         let slot = match reason {
             AttentionReason::Permission => &mut self.pending[0],
             AttentionReason::Question => &mut self.pending[1],
+            AttentionReason::CodexSignIn => &mut self.pending[2],
         };
         if *slot == waiting {
             return;

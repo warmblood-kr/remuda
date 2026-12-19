@@ -216,6 +216,9 @@ fn parser_loss_refuses_partial_frames_for_attached_and_reconnecting_viewers() {
         }
     ));
 
+    let before_reset = fixture.generation();
+    fixture.send("reset");
+    eventually(|| (fixture.generation() > before_reset).then_some(()));
     let mut reconnecting = fixture.viewer();
     for client in [&mut attached, &mut reconnecting] {
         eventually(|| {
@@ -253,7 +256,12 @@ fn historical_frame_remains_coherent_and_ack_reports_newer_output_resync() {
     let fixture = Fixture::new();
     let mut client = fixture.viewer();
     let captured = begin(&mut client);
+    let fence = fixture.host.acquire(ConnectionId(900)).unwrap();
+    fixture.host.resize(fence, 24, 64).unwrap();
+    fixture.host.release(fence).unwrap();
+    let resized = fixture.generation();
     fixture.send("emit");
+    eventually(|| (fixture.generation() > resized).then_some(()));
     eventually(|| (fixture.generation() > captured.generation).then_some(()));
     let view = read(&mut client, &captured);
     assert_eq!(view.generation, captured.generation);
@@ -269,7 +277,7 @@ fn historical_frame_remains_coherent_and_ack_reports_newer_output_resync() {
     assert!(generation > captured.generation && resync_required);
     assert_eq!(state, ViewState::ResyncRequired);
     let next = begin(&mut client);
-    let _ = read(&mut client, &next);
+    let latest = read(&mut client, &next);
     assert!(next.generation > captured.generation);
     assert!(matches!(
         ack(&mut client, &next),
@@ -278,6 +286,13 @@ fn historical_frame_remains_coherent_and_ack_reports_newer_output_resync() {
             ..
         }
     ));
+    let mut fresh = fixture.viewer();
+    let snapshot = begin(&mut fresh);
+    let reattached = read(&mut fresh, &snapshot);
+    assert_eq!(latest.cells[0].len(), 64);
+    assert_eq!(latest.cells, reattached.cells);
+    assert_eq!(latest.cursor, reattached.cursor);
+    assert_eq!(latest.modes, reattached.modes);
 }
 
 #[test]
@@ -592,7 +607,8 @@ fn typed_view_child_fixture() {
             } else {
                 let frame = match command.as_slice() {
                     b"partial" => "\x1b[2J\x1b[Hpartial",
-                    b"redraw" => "\x1bc\x1b[?1049h\x1b[?2004h\x1b[24;78H界",
+                    b"reset" => "\x1bc",
+                    b"redraw" => "\x1b[?1049h\x1b[?2004h\x1b[24;78H界",
                     _ => "\x1b[32mnew output\x1b[0m\r\n",
                 };
                 output.write_all(frame.as_bytes()).unwrap();

@@ -1,5 +1,6 @@
 //! Task navigation uses the same local caller attribution as the Butler CLI.
 //! Never dispatch on an SSH, paired, or peer connection.
+pub(super) mod continuity;
 use super::*;
 use gpui::Focusable;
 
@@ -7,6 +8,7 @@ use gpui::Focusable;
 pub(super) enum Action {
     Index,
     Create(String),
+    Change(String, continuity::Operation, Vec<String>),
     Upload(String, std::path::PathBuf),
     Inspect(String),
     Complete(String),
@@ -31,6 +33,8 @@ pub(super) enum Page {
         state: String,
         files: Vec<String>,
         roles: Vec<String>,
+        #[serde(flatten)]
+        continuity: Box<continuity::Continuity>,
     },
 }
 
@@ -47,9 +51,48 @@ fn checked_id(id: &str) -> Result<&str, String> {
 }
 
 impl Action {
+    pub(super) fn target(&self, page: &Page) -> Option<(String, String)> {
+        let Self::Change(id, op, values) = self else {
+            return None;
+        };
+        let Page::Detail {
+            id: current,
+            state,
+            continuity,
+            ..
+        } = page
+        else {
+            return None;
+        };
+        if id != current || state != "open" {
+            return None;
+        }
+        match op.verb {
+            "start" => continuity.target("assistant"),
+            "resume" => continuity.target(values.first()?),
+            _ => None,
+        }
+    }
+
     #[cfg(any(test, not(any(target_os = "ios", target_os = "android"))))]
     fn command(&self) -> Result<String, String> {
         let args = match self {
+            Self::Change(id, op, values) => {
+                let mut args = vec![
+                    remuda::mcp::lua_string(op.verb),
+                    remuda::mcp::lua_string(checked_id(id)?),
+                ];
+                for value in values {
+                    if value.is_empty() || value.len() > 4096 || value.contains('\0') {
+                        return Err(
+                            "Complete all fields. Use - for no reporting or collaboration links."
+                                .into(),
+                        );
+                    }
+                    args.push(remuda::mcp::lua_string(value));
+                }
+                args.join(",")
+            }
             Self::Create(title) => {
                 if title.trim().is_empty()
                     || title.len() > 240
@@ -72,10 +115,23 @@ impl Action {
     #[cfg(any(test, not(any(target_os = "ios", target_os = "android"))))]
     fn request(&self) -> Result<String, String> {
         use remuda_core::protocol::{Request, Response};
-        match DeliveryConnection::Local.request(&Request::Eval {
+        let request = Request::Eval {
             code: self.command()?,
             name: Some("=remuda mod command".into()),
-        }) {
+        };
+        // Launch can wait for the agent readiness check. Only this background
+        // request gets a longer deadline. A missing response never triggers replay.
+        let result = if matches!(self,Self::Change(_,op,_) if matches!(op.verb,"start"|"resume")) {
+            remuda_client_core::local::request_with_timeout(
+                remuda::distribution::BUILD_VERSION,
+                &remuda_client_core::ipc::socket_path("default"),
+                &request,
+                Duration::from_secs(30),
+            )
+        } else {
+            DeliveryConnection::Local.request(&request)
+        };
+        match result {
             Ok(Response::Value(output)) => Ok(output),
             Ok(Response::Error(reason)) => Err(reason),
             _ => Err("Task result unavailable. Refresh to check its state.".into()),
@@ -102,7 +158,9 @@ impl Action {
                     )?;
                     Self::Inspect(id).request()?
                 }
-                Self::Complete(id) | Self::Reopen(id) => Self::Inspect(id).request()?,
+                Self::Change(id, _, _) | Self::Complete(id) | Self::Reopen(id) => {
+                    Self::Inspect(id).request()?
+                }
                 Self::Create(_) => {
                     let id = checked_id(result.split_whitespace().next().unwrap_or_default())?;
                     Self::Inspect(id.to_owned()).request()?
@@ -119,6 +177,23 @@ impl Action {
 }
 
 impl Browser {
+    pub(crate) fn task_target(&self) -> Option<&(String, String, std::time::Instant)> {
+        self.drive.as_ref()?.task_target.as_ref()
+    }
+    #[cfg(test)]
+    pub(crate) fn queue_task_fixture(&mut self, instance: &str) {
+        self.drive.as_mut().unwrap().task_target = Some((
+            "assistant".into(),
+            instance.into(),
+            std::time::Instant::now(),
+        ));
+    }
+    pub(crate) fn clear_task_target(&mut self) {
+        if let Some(drive) = &mut self.drive {
+            drive.task_target = None;
+        }
+    }
+
     pub(super) fn task_button(
         &self,
         key: &'static str,
@@ -235,6 +310,7 @@ impl Browser {
                 state,
                 files,
                 roles,
+                continuity,
             } => {
                 bar = bar.child(match state.as_str() {
                     "completed" => {
@@ -262,6 +338,7 @@ impl Browser {
                             .text_color(rgb(theme().muted))
                             .child(state.clone()),
                     )
+                    .child(continuity.render(id, title, state == "open", drive, cx))
                     .child(div().mt_3().child(format!("Artifacts ({})", files.len())));
                 if state == "open" {
                     list = list.child(
@@ -272,11 +349,23 @@ impl Browser {
                             })),
                     );
                 }
-                for (i, uri) in files.iter().rev().enumerate() {
-                    let Some(name) = uri.strip_prefix(&format!("remuda:///tasks/{id}/artifacts/"))
-                    else {
-                        continue;
-                    };
+                let reviewed = continuity.copies.iter().filter_map(|uri| {
+                    let tail = uri.strip_prefix(&format!("remuda:///tasks/{id}/.task/reviews/"))?;
+                    let (revision, path) = tail.split_once('/')?;
+                    checked_id(revision).ok()?;
+                    if path.split('/').any(|s| matches!(s, "" | "." | "..")) {
+                        return None;
+                    }
+                    Some((uri, format!("Reviewed copy · {path}")))
+                });
+                let current = files.iter().rev().filter_map(|uri| {
+                    Some((
+                        uri,
+                        uri.strip_prefix(&format!("remuda:///tasks/{id}/artifacts/"))?
+                            .to_owned(),
+                    ))
+                });
+                for (i, (uri, name)) in current.chain(reviewed).enumerate() {
                     let target = uri.clone();
                     list = list.child(
                         div()
@@ -284,7 +373,7 @@ impl Browser {
                             .py_1()
                             .cursor_pointer()
                             .hover(|el| el.bg(rgb(theme().control_hover)))
-                            .child(name.rsplit('/').next().unwrap_or(name).to_owned())
+                            .child(name.rsplit('/').next().unwrap_or(&name).to_owned())
                             .child(
                                 div()
                                     .text_xs()
@@ -334,6 +423,15 @@ mod tests {
 
     #[gpui::test]
     fn task_space_complete_and_reopen(cx: &mut gpui::TestAppContext) {
+        check_task_editor(cx, "task-seat-2");
+    }
+
+    #[gpui::test]
+    fn cancel_first_request_does_not_launch(cx: &mut gpui::TestAppContext) {
+        check_task_editor(cx, "task-start-1");
+    }
+
+    fn check_task_editor(cx: &mut gpui::TestAppContext, editor: &'static str) {
         cx.update(crate::widgets::init_kit);
         let (actions, commands) = mpsc::sync_channel(1);
         let (reply, results) = mpsc::channel();
@@ -344,6 +442,7 @@ mod tests {
             state: state.into(),
             files: vec![],
             roles: vec![],
+            continuity: serde_json::from_str(r#"{"team":{"roles":[]}}"#).unwrap(),
         };
         let (view, cx) = cx.add_window_view(|window, cx| {
             let mut browser = Browser::local(None, cx.focus_handle(), cx);
@@ -366,6 +465,14 @@ mod tests {
             browser.select_drive(window, cx);
             browser
         });
+        for key in [editor, "task-cancel"] {
+            let bounds = cx
+                .debug_bounds(key)
+                .unwrap_or_else(|| panic!("missing {key}"));
+            cx.simulate_click(bounds.center(), gpui::Modifiers::none());
+            cx.update(|window, app| window.draw(app).clear(app));
+            assert!(commands.try_recv().is_err());
+        }
         for (key, state) in [("task-complete", "completed"), ("task-reopen", "open")] {
             let bounds = cx.debug_bounds(key).unwrap();
             cx.simulate_click(bounds.center(), gpui::Modifiers::none());

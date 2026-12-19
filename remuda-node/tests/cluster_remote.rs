@@ -6772,7 +6772,7 @@ fn start_workspace_attention_proof(
     let Response::WorkspaceEvents(page) = local() else {
         unreachable!()
     };
-    page
+    *page
 }
 
 #[test]
@@ -6813,7 +6813,7 @@ fn workspace_attention_fans_out_to_local_and_paired_subscribers() {
         else {
             panic!("expected workspace events")
         };
-        page
+        *page
     };
     let initial = poll(&first, None);
     assert!(initial.active.is_empty() && initial.cursor.is_some());
