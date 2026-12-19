@@ -32,20 +32,18 @@ pub(super) fn parse(
 }
 
 pub(super) fn mcp(server: &str, options: Options) -> ExitCode {
-    let result = PublicationPolicy::new(
-        options.allow_published_tools,
-        options.deny_tools.as_deref(),
-    )
-    .map_err(|error| error.to_string())
-    .and_then(|policy| {
-        run(
-            server,
-            options.config.as_deref(),
-            options.adapter.as_deref(),
-            options.check,
-            &policy,
-        )
-    });
+    let result =
+        PublicationPolicy::new(options.allow_published_tools, options.deny_tools.as_deref())
+            .map_err(|error| error.to_string())
+            .and_then(|policy| {
+                run(
+                    server,
+                    options.config.as_deref(),
+                    options.adapter.as_deref(),
+                    options.check,
+                    &policy,
+                )
+            });
     match result {
         Ok(status) => status,
         Err(error) => super::fail(format!("cluster publish mcp: {error}")),
