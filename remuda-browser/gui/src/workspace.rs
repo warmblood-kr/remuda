@@ -11,6 +11,7 @@ use std::{
     time::{Duration, Instant, SystemTime},
 };
 
+mod agent_recovery;
 pub(crate) mod catalog;
 mod composer;
 mod conversation;
@@ -171,6 +172,7 @@ struct LocalGui {
     notifications: events::Notifications,
     membership: node_membership::MembershipView,
     session_menu: Option<(gpui::Point<gpui::Pixels>, Selection)>,
+    agent_recovery: agent_recovery::View,
     live: Option<live_session::LiveSession>,
     live_focus: Option<gpui::FocusHandle>,
     sidebar_tabs_focus: Option<gpui::FocusHandle>,
@@ -301,6 +303,7 @@ impl LocalGui {
             notifications: Default::default(),
             membership: Default::default(),
             session_menu: None,
+            agent_recovery: Default::default(),
             live: None,
             live_focus: None,
             sidebar_tabs_focus: None,
@@ -394,6 +397,9 @@ impl LocalGui {
     }
 
     fn reconcile_selected_session(&mut self) {
+        if self.follow_recovered_agent() {
+            return;
+        }
         let Some(selection) = &self.selection else {
             return;
         };
@@ -1050,6 +1056,7 @@ impl LocalGui {
         self.update_selected_node_status();
         changed |= self.tick_notification_replies(window, cx);
         changed |= self.tick_catalog(Instant::now());
+        self.refresh_agent_recovery(cx);
         changed |= self.open_task_target(window, cx);
         if self.notifications.connected() {
             changed |= self.notifications.tick(&self.catalog_state, self.platform);
@@ -2905,6 +2912,7 @@ mod tests {
 
     fn row(name: &str) -> Session {
         Session {
+            recovery_id: None,
             name: name.into(),
             instance_id: Some("instance".into()),
             alive: true,

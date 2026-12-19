@@ -832,6 +832,7 @@ mod tests {
             let mut workspace = LocalGui::new();
             workspace.notifications.connect(Connection::Local);
             workspace.catalog_state.sessions.replace(vec![Session {
+                recovery_id: None,
                 name: "review-work".into(),
                 instance_id: Some("instance".into()),
                 alive: true,
@@ -891,6 +892,7 @@ mod tests {
         let (view, cx) = cx.add_window_view(|window, cx| {
             let mut workspace = LocalGui::new();
             workspace.catalog_state.sessions.replace(vec![Session {
+                recovery_id: None,
                 name: "needs-review".into(),
                 instance_id: Some("instance".into()),
                 alive: true,
