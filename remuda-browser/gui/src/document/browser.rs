@@ -352,6 +352,7 @@ enum DriveUpdate {
 }
 
 struct Drive {
+    task_target: Option<(String, String, std::time::Instant)>,
     task_editor: Option<task_space::continuity::Editor>,
     task_title: Option<gpui::Entity<gpui_kit::base::input::InputState>>,
     tasks: Option<task_space::Page>,
@@ -386,6 +387,7 @@ impl Drive {
         results: mpsc::Receiver<DriveReply>,
     ) -> Self {
         Self {
+            task_target: None,
             task_editor: None,
             task_title: None,
             tasks: None,
@@ -465,7 +467,10 @@ impl Drive {
                 }
             }
             match (action, result) {
-                (DriveAction::Tasks(_), Ok(DriveResult::Tasks(page))) => {
+                (DriveAction::Tasks(action), Ok(DriveResult::Tasks(page))) => {
+                    self.task_target = action
+                        .target(&page)
+                        .map(|(name, id)| (name, id, std::time::Instant::now()));
                     self.task_editor = None;
                     self.task_title = None;
                     self.tasks = Some(page)

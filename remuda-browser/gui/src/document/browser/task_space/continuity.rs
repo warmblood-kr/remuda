@@ -6,6 +6,7 @@ use serde::Deserialize;
 #[serde(default)]
 pub(crate) struct Continuity {
     warnings: Vec<String>,
+    pub(super) copies: Vec<String>,
     bindings: Vec<Binding>,
     team: Option<Team>,
     executions: Vec<Execution>,
@@ -17,11 +18,19 @@ struct Binding {
     role: String,
     summary: String,
     member: String,
+    conversation: Option<Conversation>,
+}
+#[derive(Deserialize)]
+struct Conversation {
+    text: String,
+    original: bool,
 }
 #[derive(Default, Deserialize)]
 struct Team {
     roles: Vec<Seat>,
     instructions: Option<String>,
+    pattern_hash: Option<String>,
+    guide_hash: Option<String>,
     pattern: Option<String>,
     guide: Option<String>,
 }
@@ -41,6 +50,9 @@ struct Execution {
     approval: Option<String>,
     workspace: Workspace,
     last: Option<String>,
+    instance: Option<String>,
+    attempt: Option<String>,
+    executor: Option<String>,
     status: Option<String>,
 }
 #[derive(Deserialize)]
@@ -52,6 +64,8 @@ struct Workspace {
     head: String,
     #[serde(default)]
     archived: bool,
+    #[serde(default)]
+    owned: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -117,7 +131,17 @@ const OFFER: Operation = op(
         "Approved brief",
     ],
 );
-const RESUME: Operation = op("resume", "Resume", &[]);
+const START: Operation = op(
+    "start",
+    "Start work here",
+    &[
+        "Local folder (full path)",
+        "Agent · codex, claude or opencode",
+        "Request · sent privately to the assistant",
+    ],
+);
+const RECONCILE: Operation = op("reconcile", "Check interrupted start", &[]);
+const RESUME: Operation = op("resume", "Continue", &[]);
 const RETIRE: Operation = op("retire", "Close or archive", &[]);
 const RESTORE: Operation = op("restore", "Restore worktree", &[]);
 
@@ -195,6 +219,11 @@ impl Editor {
                 }
             }
         }
+        if operation.verb == "start" {
+            panel = panel.child(
+                "Confirm the folder and request before starting. Only choose a folder you trust.",
+            );
+        }
         if operation.fields.is_empty() {
             panel = panel.child(format!("Confirm {} for {}?", operation.label, self.args[0]));
         }
@@ -202,6 +231,34 @@ impl Editor {
             panel = panel
                 .child(div().text_xs().child(*name))
                 .child(crate::widgets::editing::text_field(input, false));
+            if operation.verb == "start" && index == 0 {
+                let field = input.clone();
+                panel = panel.child(action_button("task-folder", "Choose folder…").on_click(
+                    cx.listener(move |_, _, window, cx| {
+                        let field = field.clone();
+                        let picked = cx.prompt_for_paths(PathPromptOptions {
+                            files: false,
+                            directories: true,
+                            multiple: false,
+                            prompt: Some("Choose a trusted folder".into()),
+                        });
+                        cx.spawn_in(window, async move |view, cx| {
+                            let Ok(Ok(Some(paths))) = picked.await else {
+                                return;
+                            };
+                            let Some(path) = paths.first().and_then(|p| p.to_str()) else {
+                                return;
+                            };
+                            let _ = view.update_in(cx, |_, window, cx| {
+                                field.update(cx, |state, cx| {
+                                    state.set_value(path.to_owned(), window, cx)
+                                });
+                            });
+                        })
+                        .detach();
+                    }),
+                ));
+            }
             if operation.verb == "apply" {
                 if let Some(Page::Detail { continuity, .. }) = &drive.tasks {
                     let keys = if index == 0 {
@@ -270,9 +327,18 @@ impl Editor {
 }
 
 impl Continuity {
+    pub(super) fn target(&self, role: &str) -> Option<(String, String)> {
+        let run = self
+            .executions
+            .iter()
+            .find(|r| r.role == role && r.status.as_deref() == Some("running"))?;
+        Some((run.last.clone()?, run.instance.clone()?))
+    }
+
     pub(super) fn render(
         &self,
         id: &str,
+        title: &str,
         open: bool,
         drive: &Drive,
         cx: &mut Context<Browser>,
@@ -286,7 +352,7 @@ impl Continuity {
             let task = id.to_owned();
             count += 1;
             styled_action_button(Button::new(("task-control", count)))
-                .debug_selector(move || format!("task-{}-{count}", operation.verb).into())
+                .debug_selector(move || format!("task-{}-{count}", operation.verb))
                 .child(operation.label)
                 .disabled(drive.directory_pending())
                 .on_click(cx.listener(move |this, _, window, cx| {
@@ -304,6 +370,17 @@ impl Continuity {
         };
         if let Some(editor) = drive.task_editor.as_ref().filter(|e| e.id == id) {
             return panel.child(editor.render(drive, cx)).into_any_element();
+        }
+        if open
+            && self.executions.is_empty()
+            && self.bindings.is_empty()
+            && self.team.as_ref().is_some_and(|t| t.roles.is_empty())
+        {
+            panel = panel.child(control(
+                START,
+                vec![String::new(), "codex".into(), title.into()],
+                cx,
+            ));
         }
         if let Some(team) = &self.team {
             if open {
@@ -333,6 +410,12 @@ impl Continuity {
                         team.guide.as_deref().unwrap_or("Project")
                     ))
                     .child(guide.clone());
+            }
+            if let (Some(pattern), Some(guide)) = (&team.pattern_hash, &team.guide_hash) {
+                panel = panel.child(div().text_xs().child(format!(
+                    "Saved versions · team {:.10} · project {:.10}",
+                    pattern, guide
+                )));
             }
             if !team.roles.is_empty() {
                 panel = panel.child("↑ Reports to     ↔ Collaborates with");
@@ -404,8 +487,17 @@ impl Continuity {
             }
         }
         for binding in &self.bindings {
+            if let Some(message) = &binding.conversation {
+                panel = panel
+                    .child(if message.original {
+                        "Original request"
+                    } else {
+                        "Latest message"
+                    })
+                    .child(message.text.clone());
+            }
             panel = panel
-                .child(format!("{} · {}", binding.role, binding.member))
+                .child(format!("{} · assigned to {}", binding.role, binding.member))
                 .child(binding.summary.clone());
         }
         for run in &self.executions {
@@ -425,9 +517,20 @@ impl Continuity {
                     run.status.as_deref().unwrap_or("Check status")
                 ));
             }
+            if let Some(member) = &run.executor {
+                row = row.child(format!("Running as {member}"));
+            }
             let args = vec![run.role.clone(), run.revision.clone()];
-            if !open && !w.archived {
+            if !open && !w.archived && self.warnings.is_empty() {
+                row = row.child(if w.owned {
+                    "Only a clean, dedicated worktree can be archived."
+                } else {
+                    "The folder and its files will stay in place."
+                });
                 row = row.child(control(RETIRE, args, cx));
+            } else if let (true, Some(attempt)) = (open, &run.attempt) {
+                row=row.child("Check whether the previous launch is still live. This does not start another session.")
+                    .child(control(RECONCILE,vec![run.role.clone(),attempt.clone()],cx));
             } else if open && w.archived {
                 row = row.child(control(RESTORE, args, cx));
             } else if let (true, Some(approval)) = (open, &run.approval) {
@@ -441,4 +544,19 @@ impl Continuity {
         }
         panel.into_any_element()
     }
+}
+
+#[test]
+fn continuing_requires_the_matching_live_execution() {
+    let page:Page=serde_json::from_str(r#"{"id":"a","title":"Setup","state":"open","roles":[],"files":[],
+        "executions":[{"role":"assistant","revision":"r","workspace":{"dir":"/work","kind":"codex","model":"default","branch":"","head":""},
+        "status":"running","last":"task-alias","instance":"new"}]}"#).unwrap();
+    let change = |id: &str, op, role: &str| Action::Change(id.into(), op, vec![role.into()]);
+    assert_eq!(
+        change("a", START, "").target(&page),
+        Some(("task-alias".into(), "new".into()))
+    );
+    assert!(change("b", RESUME, "assistant").target(&page).is_none());
+    assert!(change("a", RESUME, "other").target(&page).is_none());
+    assert!(change("a", NOTE, "assistant").target(&page).is_none());
 }
