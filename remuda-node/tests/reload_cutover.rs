@@ -588,6 +588,19 @@ fn a_busy_mod_blocks_a_reload_until_it_says_ready() {
         "{stdout}"
     );
     assert!(!stdout.contains("plain"), "{stdout}");
+    let guarded = request(
+        &path,
+        &Request::ReloadQuiescent {
+            binary: candidate.to_str().unwrap().into(),
+            check: true,
+        },
+    );
+    assert!(
+        matches!(guarded, Response::Value(ref report) if
+        report.contains("mod launcher: launching a task")
+            && report.contains("mod plain: does not declare daemon_reload_ready")),
+        "{guarded:?}"
+    );
     let out = root.remuda(&["reload"]);
     let (stdout, stderr) = text(&out);
     assert_eq!(out.status.code(), Some(1), "{stdout}{stderr}");
@@ -614,6 +627,89 @@ fn a_busy_mod_blocks_a_reload_until_it_says_ready() {
     assert!(out.status.success(), "{stdout}{stderr}");
     assert!(stdout.starts_with("reloaded: "), "{stdout}");
     assert!(old.exited(), "the old daemon did not exit cleanly");
+}
+
+#[test]
+fn guarded_reload_keeps_serving_after_rollback_and_retires_on_success() {
+    for (label, fault) in [
+        ("guarded-failure", "exit-before-serving"),
+        ("guarded-success", ""),
+    ] {
+        let root = Root::new(label);
+        let path = root.socket();
+        let data = root.0.join("data");
+        let config = root.0.join("config");
+        let mut old = Daemon::spawn(
+            &root,
+            true,
+            &[
+                ("XDG_CONFIG_HOME", config.to_str().unwrap()),
+                ("XDG_DATA_HOME", data.to_str().unwrap()),
+                ("REMUDA_TEST_RELOAD_FAULT", fault),
+            ],
+        );
+        new_session(&path, "one");
+        assert_eq!(send_line(&path, "one", "echo BEFORE-GUARDED"), Response::Ok);
+        wait_for(&path, "one", "BEFORE-GUARDED");
+        let exec = |code: &str| {
+            request(
+                &path,
+                &Request::Eval {
+                    code: code.into(),
+                    name: None,
+                },
+            )
+        };
+        assert_eq!(
+            exec("reload_probe = 'old image'; return reload_probe"),
+            Response::Value("old image".into())
+        );
+
+        let binary = env!("CARGO_BIN_EXE_remuda-daemon").to_string();
+        let ready = request(
+            &path,
+            &Request::ReloadQuiescent {
+                binary: binary.clone(),
+                check: true,
+            },
+        );
+        assert!(
+            matches!(ready, Response::Value(ref text) if text.starts_with("ready: ")),
+            "{ready:?}"
+        );
+        assert_eq!(
+            exec("return reload_probe"),
+            Response::Value("old image".into())
+        );
+
+        let outcome = request(
+            &path,
+            &Request::ReloadQuiescent {
+                binary,
+                check: false,
+            },
+        );
+        if fault.is_empty() {
+            assert!(
+                matches!(outcome, Response::Value(ref text) if text.starts_with("reloaded: ")),
+                "{outcome:?}"
+            );
+            assert!(old.exited());
+            assert_ne!(root.lock_pid(), old.0.id());
+        } else {
+            assert!(
+                matches!(outcome, Response::Error(ref text) if text.contains("rolled back")),
+                "{outcome:?}"
+            );
+            assert_eq!(root.lock_pid(), old.0.id());
+            assert_eq!(
+                exec("return reload_probe"),
+                Response::Value("old image".into())
+            );
+        }
+        assert_eq!(send_line(&path, "one", "echo AFTER-GUARDED"), Response::Ok);
+        wait_for(&path, "one", "AFTER-GUARDED");
+    }
 }
 
 fn release_candidate_after(
