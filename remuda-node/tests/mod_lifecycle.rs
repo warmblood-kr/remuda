@@ -1946,3 +1946,45 @@ fn successful_reloads_release_previous_start_closures() {
         "true"
     );
 }
+
+#[test]
+fn running_module_version_follows_activation_and_rollback() {
+    let home = DataHome::new();
+    let manifest = home.root.join("remuda/mods/sample/extension.toml");
+    let entry = home.entry();
+    let install = |version: &str, start: &str| {
+        write_entry(
+            &entry,
+            &format!(
+                "return {{api='remuda-module-v1', state_version=1, initialize=function() return {{}} end, commands=function() end, start=function() {start} end}}"
+            ),
+        );
+        fs::write(
+            &manifest,
+            format!("name = \"sample\"\nversion = \"{version}\"\nentry = \"packages/sample/init.lua\"\napi = \"remuda-lua-v1\"\nlifecycle = \"remuda-module-v1\"\n"),
+        )
+        .unwrap();
+    };
+    install("1.0.0", "");
+    let image = Image::spawn(
+        Path::new("/tmp/remuda-mod-lifecycle-version-unused.sock"),
+        Arc::new(Registry::new()),
+        Arc::new(Counters::default()),
+    );
+    let running = || read_value(&image, "return remuda._module_running_version('sample')");
+    assert_eq!(running(), "");
+    read_value(&image, "remuda._exec_commands('sample')");
+    assert_eq!(running(), "");
+    read_value(&image, "remuda.exec('sample')");
+    assert_eq!(running(), "1.0.0");
+
+    install("2.0.0", "error('failed to start')");
+    read_value(&image, "remuda.exec('sample')");
+    assert_eq!(running(), "1.0.0");
+    assert!(image.eval("remuda.reload('sample')", None).is_err());
+    assert_eq!(running(), "1.0.0");
+
+    install("2.0.0", "");
+    read_value(&image, "remuda.reload('sample')");
+    assert_eq!(running(), "2.0.0");
+}

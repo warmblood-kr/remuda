@@ -145,6 +145,8 @@ pub struct UpdateStatus {
     pub server: String,
     pub installed_daemon: Option<String>,
     pub running_daemon: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub running_butler: Option<String>,
     pub activation: Option<String>,
     pub components: Vec<UpdateRow>,
 }

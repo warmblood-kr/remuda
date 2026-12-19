@@ -64,3 +64,14 @@ function remuda._module_readiness(name)
 end
 
 register("_module_readiness", "Internal readiness poll for remuda exec.", "_module_readiness(name) -> {status, timeout_ms?, message?}")
+
+
+-- The release belongs to the active lifecycle transaction, so an install on
+-- disk, command discovery, or a rolled-back start cannot advance it.
+function remuda._module_running_version(name)
+  local module = modules[name]
+  if not module or module.stopped or (module.start and not module.started) then return "" end
+  return module.release or ""
+end
+
+register("_module_running_version", "Internal release of the currently executing module.", "_module_running_version(name) -> string")

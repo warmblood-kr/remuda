@@ -147,6 +147,16 @@ pub(super) fn status(server: &str, socket: &Path, json: bool) -> ExitCode {
             report.installed_daemon.as_deref().unwrap_or("unknown")
         );
         println!("Daemon state: {}", report.running_daemon);
+        if let Some(butler) = report.running_butler.as_deref() {
+            println!(
+                "Butler (running): {}",
+                if butler.is_empty() {
+                    "inactive"
+                } else {
+                    butler
+                }
+            );
+        }
         if let Some(next) = report.activation.as_deref() {
             println!("{next}");
         }
@@ -187,9 +197,29 @@ fn update_status(server: &str, socket: &Path, cli: &Path) -> UpdateStatus {
     UpdateStatus {
         server: server.to_owned(),
         running_daemon: node.description().to_owned(),
+        running_butler: match node {
+            LocalNode::Running(_) => running_butler(socket),
+            _ => None,
+        },
         installed_daemon,
         activation,
         components,
+    }
+}
+
+fn running_butler(socket: &Path) -> Option<String> {
+    use remuda_core::protocol::{Request, Response};
+    match remuda::connection::local::request_with_timeout(
+        socket,
+        &Request::Eval {
+            code: "return remuda._module_running_version('butler')".into(),
+            name: Some("@remuda/update-status".into()),
+        },
+        std::time::Duration::from_secs(2),
+    ) {
+        Ok(Response::Value(release)) => Some(release),
+        // Older daemons cannot distinguish a running Butler from its files.
+        _ => None,
     }
 }
 
