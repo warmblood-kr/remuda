@@ -126,3 +126,27 @@ daemon and the two workspace profiles. On Unix the default directory is
 The server runs in the foreground and binds only to loopback. See the
 [Remuda Tunnel publication guide](https://github.com/warmblood-kr/remuda-tunnel#publish-workspace-mcp-on-localhost)
 for the manifest, credential files and how an HTTPS proxy reaches it.
+
+### Choose permissions at publication time
+
+By default the workspace and control scopes remain separate. To let
+authenticated workspace callers use every operation in the configured
+publication, explicitly start it with:
+
+```sh
+remuda -s NAME cluster publish mcp --allow-published-tools --deny-tools workspace_terminal_send
+```
+
+Omit `--deny-tools` to allow the entire published profile, or pass a
+comma-separated list. Denied tools are hidden and cannot be called by name,
+even by a client with control scope. `workspace_sessions` is required by the
+current HTTP publisher for its daemon readiness check. Run the same command
+with `--check` before restarting a live publication.
+
+This is a publication-wide decision, not a user or group role. Every
+authenticated client admitted to this publication with workspace scope gains
+access to its non-denied write operations. OAuth, the loopback binding, peer
+and session restrictions, launch presets, Drive root, and terminal input
+opt-outs are unchanged. Mutation hints remain visible to MCP clients, so
+clients can apply their own confirmation policies. Do not use this mode for a
+publication shared with callers that must remain read-only.
