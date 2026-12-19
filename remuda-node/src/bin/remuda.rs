@@ -7521,7 +7521,7 @@ fn report_started_daemon(server: &str, path: &Path) {
 fn daemon_command(server: &str, path: &Path, args: &[&str]) -> ExitCode {
     match args {
         ["-h" | "--help" | "help"] => {
-            println!("Usage: remuda [-s SERVER] daemon [start|install|upgrade|prepare]\nStart the installed daemon explicitly. Combined legacy installs also support the foreground daemon without a subcommand.");
+            println!("Usage: remuda [-s SERVER] daemon [start|install|upgrade|prepare|apply-butler]\nStart the installed daemon explicitly. Combined legacy installs also support the foreground daemon without a subcommand.");
             ExitCode::SUCCESS
         }
         ["start", "-h" | "--help" | "help"] => {
@@ -7529,6 +7529,7 @@ fn daemon_command(server: &str, path: &Path, args: &[&str]) -> ExitCode {
             ExitCode::SUCCESS
         }
         ["prepare", options @ ..] => prepare_daemon(options),
+        ["apply-butler", candidate] => apply_prepared_butler(server, path, candidate),
         [verb @ ("install" | "upgrade"), options @ ..] => run_daemon_install(path, verb, options),
         ["start"] => match ensure_daemon_with(server, path, |server, path| {
             let cli = std::env::current_exe().map_err(|error| error.to_string())?;
@@ -7552,8 +7553,35 @@ fn daemon_command(server: &str, path: &Path, args: &[&str]) -> ExitCode {
             Err(error) if error.kind() == std::io::ErrorKind::InvalidInput => fail(error),
             Err(error) => fail(format!("daemon: {error}")),
         },
-        _ => fail("Usage: remuda [-s SERVER] daemon [start|install|upgrade|prepare]"),
+        _ => fail("Usage: remuda [-s SERVER] daemon [start|install|upgrade|prepare|apply-butler]"),
     }
+}
+
+fn apply_prepared_butler(server: &str, path: &Path, candidate: &str) -> ExitCode {
+    if !cfg!(any(target_os = "macos", target_os = "linux")) {
+        return fail("the prepared Butler can be applied in place on macOS and Linux");
+    }
+    if matches!(candidate, "-h" | "--help" | "help") {
+        println!("Usage: remuda daemon apply-butler CANDIDATE_ID");
+        return ExitCode::SUCCESS;
+    }
+    let code = format!(
+        "return remuda._apply_prepared_butler({})",
+        remuda::mcp::lua_string(candidate)
+    );
+    let request = Request::Eval { code, name: None };
+    with_existing_daemon(
+        server,
+        path,
+        |path| match remuda::connection::local::request(path, &request) {
+            Ok(Response::Value(version)) => {
+                println!("Butler running {version}");
+                ExitCode::SUCCESS
+            }
+            Ok(Response::Error(error)) => fail(error),
+            response => fail(format!("Butler update result unverified: {response:?}")),
+        },
+    )
 }
 
 fn prepare_daemon(args: &[&str]) -> ExitCode {

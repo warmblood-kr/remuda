@@ -1988,3 +1988,89 @@ fn running_module_version_follows_activation_and_rollback() {
     read_value(&image, "remuda.reload('sample')");
     assert_eq!(running(), "2.0.0");
 }
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn prepared_butler_waits_for_idle_and_restores_the_installed_release_on_failed_start() {
+    let home = DataHome::new();
+    let installed = home.root.join("remuda/mods/butler");
+    let staged = home.root.join("remuda/update-candidates/node-fixture");
+    let setup = |root: &Path, release: &str, boot: &str| {
+        write_entry(
+            &root.join("packages/butler/init.lua"),
+            &format!(
+                "return {{api='remuda-module-v1', state_version=1, initialize=function() return {{}} end, resume=function() end, source_refresh_ready=function() if remuda.fixture_busy then return 'busy' end end, start=function() {boot} end}}"
+            ),
+        );
+        fs::write(
+            root.join("extension.toml"),
+            format!("name = \"butler\"\nversion = \"{release}\"\nentry = \"packages/butler/init.lua\"\napi = \"remuda-lua-v1\"\nlifecycle = \"remuda-module-v1\"\n"),
+        )
+        .unwrap();
+        fs::write(
+            root.join("source"),
+            "https://github.com/warmblood-kr/remuda-butler.git\ncommit=0123456789012345678901234567890123456789\nchannel=stable\n",
+        )
+        .unwrap();
+    };
+    setup(&installed, "1.0.0", "");
+    setup(
+        &staged.join("butler"),
+        "2.0.0",
+        "error('synthetic start failure')",
+    );
+    fs::write(
+        staged.join("candidate.json"),
+        serde_json::json!({
+            "directory": staged,
+            "daemon": staged.join("remuda-daemon"),
+            "channel": "stable",
+            "version": "1.0.0",
+            "build": remuda::dist::BUILD_VERSION,
+            "archive_sha256": "a".repeat(64),
+            "butler": {
+                "channel": "stable",
+                "version": "2.0.0",
+                "commit": "0123456789012345678901234567890123456789",
+                "archive_sha256": "b".repeat(64),
+            },
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let image = Image::spawn(
+        Path::new("/tmp/remuda-prepared-butler-unused.sock"),
+        Arc::new(Registry::new()),
+        Arc::new(Counters::default()),
+    );
+    let apply = "return remuda._apply_prepared_butler('node-fixture')";
+    let version = || read_value(&image, "return remuda._module_running_version('butler')");
+    let manifest = || fs::read_to_string(installed.join("extension.toml")).unwrap();
+    read_value(&image, "remuda.exec('butler'); remuda.fixture_busy = true");
+    assert!(image.eval(apply, None).unwrap_err().contains("busy"));
+    assert!(manifest().contains("1.0.0"));
+    read_value(&image, "remuda.fixture_busy = false");
+    assert!(image
+        .eval(apply, None)
+        .unwrap_err()
+        .contains("synthetic start failure"));
+    assert_eq!(version(), "1.0.0");
+    assert!(manifest().contains("1.0.0"));
+
+    setup(&staged.join("butler"), "2.0.0", "");
+    let migrations = staged.join("butler/packages/butler/migrations");
+    fs::create_dir(&migrations).unwrap();
+    fs::write(migrations.join("new.sql"), "SELECT 1;").unwrap();
+    assert!(image
+        .eval(apply, None)
+        .unwrap_err()
+        .contains("database migrations changed"));
+    assert_eq!(version(), "1.0.0");
+    assert!(manifest().contains("1.0.0"));
+    fs::remove_dir_all(migrations).unwrap();
+
+    assert_eq!(read_value(&image, apply), "2.0.0");
+    assert_eq!(version(), "2.0.0");
+    assert!(manifest().contains("2.0.0"));
+    assert_eq!(read_value(&image, apply), "2.0.0");
+}

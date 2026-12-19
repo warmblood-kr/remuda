@@ -78,3 +78,11 @@ On Unix, pass the returned `daemon` path to
 running daemon. Preparation is also available on Windows. It leaves the
 installed executables and mod files in place and never requests a reload.
 The candidate is owned by the operator and can be removed after inspection.
+
+On macOS and Linux, `remuda daemon apply-butler CANDIDATE_ID` applies the
+prepared Butler to a daemon already running the exact Node build in the
+candidate. The ID is the final directory component printed by `prepare`
+(for example `node-fb4C13`). Application waits for a separate explicit
+invocation when Butler is busy or when the candidate changes database
+migrations. If the new activation fails, Remuda restores the previous
+package directory and reports the failure.

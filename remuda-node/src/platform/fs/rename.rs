@@ -110,6 +110,28 @@ pub(crate) fn exchange(from_dir: &File, from: &OsStr, to_dir: &File, to: &OsStr)
     Ok(())
 }
 
+#[cfg(target_os = "linux")]
+pub(crate) fn exchange(from_dir: &File, from: &OsStr, to_dir: &File, to: &OsStr) -> io::Result<()> {
+    let from = component_cstr(from)?;
+    let to = component_cstr(to)?;
+    // SAFETY: directory descriptors and NUL-terminated names are live.
+    let result = unsafe {
+        libc::syscall(
+            libc::SYS_renameat2,
+            from_dir.as_raw_fd(),
+            from.as_ptr(),
+            to_dir.as_raw_fd(),
+            to.as_ptr(),
+            libc::RENAME_EXCHANGE,
+        )
+    };
+    if result < 0 {
+        Err(io::Error::last_os_error())
+    } else {
+        Ok(())
+    }
+}
+
 #[cfg(target_os = "macos")]
 unsafe extern "C" {
     fn renameatx_np(
