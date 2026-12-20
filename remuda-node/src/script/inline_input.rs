@@ -24,7 +24,7 @@ mod hosted {
     use crate::session::host::inline::{input, token_bytes};
     use crate::session::host::{
         hosted::Hosting,
-        inline::{Outcome, Prepared},
+        inline::{Guarded, Outcome, Prepared},
     };
     use mlua::{UserData, UserDataMethods};
     use std::mem;
@@ -100,6 +100,18 @@ mod hosted {
     }
 
     fn commit(prepared: Prepared) -> Phase {
+        match prepared {
+            Prepared::Guarded(guarded) => commit_guarded(guarded),
+            Prepared::Legacy(legacy) => {
+                match OBSERVATION.run("inline-input-legacy", move || legacy.submit()) {
+                    Ok(result) => Phase::Awaiting(result),
+                    Err(_) => Phase::Done(Outcome::Refused("input_observer_busy")),
+                }
+            }
+        }
+    }
+
+    fn commit_guarded(prepared: Guarded) -> Phase {
         let observer = prepared.observer();
         let (start, signal) = mpsc::channel();
         let Ok(result) = OBSERVATION.run("inline-input-observer", move || {
