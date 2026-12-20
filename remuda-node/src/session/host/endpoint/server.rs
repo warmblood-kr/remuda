@@ -40,11 +40,18 @@ pub(crate) struct Server {
     next_snapshot: AtomicU64,
     stop: AtomicBool,
     publication: Option<Arc<crate::session::host::lifecycle::birth::Gate>>,
+    #[cfg(test)]
+    legacy_inline: bool,
 }
 impl Server {
     #[cfg(test)]
     pub fn stop_fixture(&self) {
         self.stop.store(true, Ordering::Release);
+    }
+    #[cfg(test)]
+    pub fn without_inline_fixture(mut self) -> Self {
+        self.legacy_inline = true;
+        self
     }
     pub fn new(endpoint: Endpoint, host: Arc<Owned>) -> Self {
         Self {
@@ -56,6 +63,8 @@ impl Server {
             next_snapshot: AtomicU64::new(1),
             stop: AtomicBool::new(false),
             publication: None,
+            #[cfg(test)]
+            legacy_inline: false,
         }
     }
     pub fn with_publication(
@@ -128,6 +137,11 @@ impl Server {
         }
         let open: Open = serde_json::from_slice(&frame).map_err(invalid)?;
         let mut capabilities = CAPS.to_vec();
+        #[cfg(test)]
+        if self.legacy_inline {
+            use crate::session::host::endpoint::api::{INLINE_ADMISSION, WRITER_FENCE};
+            capabilities.retain(|cap| ![INLINE_ADMISSION, WRITER_FENCE].contains(cap));
+        }
         if self.publication.is_some() {
             capabilities.push(crate::session::host::endpoint::api::SCOPED_BIRTH);
         }

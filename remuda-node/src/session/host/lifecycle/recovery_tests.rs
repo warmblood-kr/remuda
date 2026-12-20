@@ -35,6 +35,9 @@ struct Fixture {
 }
 impl Fixture {
     fn new() -> Self {
+        Self::start(false)
+    }
+    fn start(legacy_inline: bool) -> Self {
         let root = std::env::temp_dir().join(format!(
             "rm-recovery-{}-{}",
             std::process::id(),
@@ -46,16 +49,24 @@ impl Fixture {
             .unwrap();
         let endpoint = Endpoint::bind(&root.join("host")).unwrap();
         let mut command = CommandBuilder::new("/bin/sh");
-        command.args(["-c", "stty -echo; : > \"$READY\"; printf 'ready\\n'; while IFS= read -r line; do printf '%s\\n' \"$line\" >> \"$EFFECTS\"; printf 'effect:%s\\n' \"$line\"; done"]);
+        command.args(["-c", "[ -n \"$FIXTURE_ECHO\" ] || stty -echo; : > \"$READY\"; printf 'ready\\n'; while IFS= read -r line; do printf '%s\\n' \"$line\" >> \"$EFFECTS\"; printf 'effect:%s\\n' \"$line\"; done"]);
         command.env_clear();
         command.env("PATH", "/usr/bin:/bin");
+        if legacy_inline {
+            command.env("FIXTURE_ECHO", "1");
+        }
         command.env("READY", root.join("ready"));
         command.env("EFFECTS", root.join("effects"));
         command.cwd(&root);
         let host = Arc::new(
             Owned::spawn([9; 16], "synthetic".into(), command, Size::new(80, 24)).unwrap(),
         );
-        let server = Arc::new(Server::new(endpoint, host.clone()));
+        let server = Server::new(endpoint, host.clone());
+        let server = Arc::new(if legacy_inline {
+            server.without_inline_fixture()
+        } else {
+            server
+        });
         let running = server.clone();
         let thread = Some(std::thread::spawn(move || running.run().unwrap()));
         let fixture = Self {
@@ -65,7 +76,7 @@ impl Fixture {
             thread,
         };
         eventually(|| fixture.root.join("ready").exists().then_some(()));
-        fixture.bootstrap();
+        fixture.bootstrap(legacy_inline);
         fixture
     }
     fn target(&self) -> Target {
@@ -74,7 +85,7 @@ impl Fixture {
             identity: self.host.identity(),
         }
     }
-    fn bootstrap(&self) {
+    fn bootstrap(&self, with_birth: bool) {
         let store = Store::create(&self.root.join("inventory")).unwrap();
         let applied = store
             .commit(
@@ -85,25 +96,40 @@ impl Fixture {
             )
             .unwrap();
         let fence = Some(applied.fence);
+        let mut entry = model::Entry::reserved(self.host.identity(), [2; 16], "{}").unwrap();
+        if with_birth {
+            entry.birth = Some(
+                model::Birth::new(self.root.join("host").to_string_lossy().into(), [7; 16])
+                    .unwrap(),
+            );
+        }
         let applied = store
             .commit(
                 applied.next.cursor(),
                 fence,
                 Mutation::ReserveLaunch {
                     name: "synthetic".into(),
-                    entry: model::Entry::reserved(self.host.identity(), [2; 16], "{}").unwrap(),
+                    entry,
                 },
                 Duration::ZERO,
             )
             .unwrap();
-        store
-            .commit(
-                applied.next.cursor(),
-                fence,
-                Mutation::Register(self.target()),
-                Duration::ZERO,
-            )
-            .unwrap();
+        let revision = applied.next.cursor();
+        if with_birth {
+            let lease = model::Lease::new(revision.store, self.target(), [2; 16], [7; 16]);
+            store
+                .publish(revision, &lease, model::Publication::Ready, Duration::ZERO)
+                .unwrap();
+        } else {
+            store
+                .commit(
+                    revision,
+                    fence,
+                    Mutation::Register(self.target()),
+                    Duration::ZERO,
+                )
+                .unwrap();
+        }
     }
     fn owner(&self) -> Owner {
         Owner::claim(Store::open(&self.root.join("inventory")).unwrap()).unwrap()
@@ -776,4 +802,56 @@ fn admitted_inline_input_is_observed_and_never_applied_twice() {
         "once
 "
     );
+}
+
+#[test]
+fn legacy_host_inline_uses_the_existing_input_ledger() {
+    use crate::session::host::endpoint::remote::{
+        inline::{Outcome, Prepared},
+        HostSession,
+    };
+
+    let fixture = Fixture::start(true);
+    let owner = Arc::new(fixture.owner());
+    owner
+        .set_remote_input_disabled(fixture.target(), false)
+        .unwrap();
+    let host = Arc::new(HostSession::open(owner, "synthetic", [4; 16]).unwrap());
+    let prepare = |token| {
+        let Request::PrepareInline { input } = inline_request(token) else {
+            unreachable!()
+        };
+        let Prepared::Legacy(legacy) = host.clone().prepare_inline(input).unwrap() else {
+            panic!("legacy capability negotiation selected guarded input");
+        };
+        legacy
+    };
+
+    drop(prepare(1));
+    assert!(fixture.effects().is_empty());
+    let prepared = prepare(2);
+    let endpoint = fixture.root.join("host");
+    let mut human = Client::open_human(&endpoint, fixture.target().identity).unwrap();
+    human
+        .request(&Request::HumanGrant {
+            request: [8; 16],
+            expected: 0,
+            recovery_secret: [9; 32],
+        })
+        .unwrap();
+    assert!(matches!(
+        prepared.submit(),
+        Outcome::Refused("human_attached")
+    ));
+    assert!(fixture.effects().is_empty());
+    drop(human);
+    eventually(|| (!fixture.host.inspect().unwrap().activity.unwrap().attached).then_some(()));
+
+    assert!(matches!(prepare(3).submit(), Outcome::Submitted));
+    assert!(matches!(prepare(3).submit(), Outcome::Uncertain));
+    assert!(matches!(
+        host.clone().inline_observer([3; 16]).wait(),
+        Outcome::Submitted
+    ));
+    assert_eq!(fixture.effects(), "once\n");
 }

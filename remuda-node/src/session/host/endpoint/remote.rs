@@ -145,6 +145,15 @@ impl HostSession {
     }
     /// Run one whole act: reserve, drive through the host, then publish receipt.
     fn act(&self, act: InputAct) -> Result<Completion> {
+        self.act_after(act, None, || Ok(()))
+    }
+
+    fn act_after(
+        &self,
+        act: InputAct,
+        inline_attempt: Option<[u8; 16]>,
+        preflight: impl FnOnce() -> Result<()>,
+    ) -> Result<Completion> {
         act.validate().map_err(|reason| match reason {
             // Kept small so an older build can still read the inventory that
             // records every act; callers must split larger input (#713).
@@ -159,7 +168,15 @@ impl HostSession {
         let _serial = self.acts.lock().unwrap_or_else(|e| e.into_inner());
         // An unreachable host is a clean refusal while nothing is reserved yet.
         drop(Client::open_observer(&self.endpoint, self.identity.clone()).map_err(opened)?);
-        let key = self.reserve(act)?;
+        preflight()?;
+        let key = match inline_attempt {
+            Some(attempt) => match self.try_reserve(act, Some(attempt)) {
+                Ok(key) => key,
+                Err(Attempt::Contended) => return Err(Error::Protocol(inline::PREPARE_REFUSED)),
+                Err(Attempt::Failed(error)) => return Err(error),
+            },
+            None => self.reserve(act)?,
+        };
         let until = Instant::now() + deadline;
         let mut delay = POLL;
         // A host that stays unreachable leaves the act recoverable by its key,
@@ -185,7 +202,11 @@ impl HostSession {
                     return Err(Error::Indeterminate(self.request(&key)));
                 }
                 Progress::Complete(completion) => {
-                    self.settle(&key);
+                    // Legacy inline receipts can still be queried by the
+                    // Butler attempt ID. Normal bounded eviction retires them.
+                    if inline_attempt.is_none() {
+                        self.settle(&key);
+                    }
                     return Ok(completion);
                 }
                 Progress::Unavailable
@@ -213,7 +234,7 @@ impl HostSession {
     fn reserve(&self, act: InputAct) -> Result<Key> {
         let until = Instant::now() + CONTROL_DEADLINE;
         loop {
-            match self.try_reserve(act.clone()) {
+            match self.try_reserve(act.clone(), None) {
                 Err(Attempt::Contended) if Instant::now() < until => std::thread::sleep(POLL),
                 Err(Attempt::Contended) => return Err(Error::Unavailable(Unavailable::Recovering)),
                 Err(Attempt::Failed(error)) => return Err(error),
@@ -221,9 +242,28 @@ impl HostSession {
             }
         }
     }
-    fn try_reserve(&self, act: InputAct) -> std::result::Result<Key, Attempt> {
+    fn try_reserve(
+        &self,
+        act: InputAct,
+        inline_attempt: Option<[u8; 16]>,
+    ) -> std::result::Result<Key, Attempt> {
         let index = self.owner.index().map_err(store)?;
         let entry = self.entry(&index)?;
+        if let Some(attempt) = inline_attempt {
+            if entry
+                .pending
+                .as_ref()
+                .is_some_and(|pending| pending.intent == attempt)
+                || legacy_inline_result(entry, attempt).is_some()
+            {
+                return Err(Error::Protocol("legacy_inline_already_attempted").into());
+            }
+            // Automatic input has a bounded preflight. Leave any older pending
+            // act to its owner instead of waiting for it and then sending.
+            if entry.pending.is_some() {
+                return Err(Attempt::Contended);
+            }
+        }
         // One act per session. An earlier act (for example one an old daemon
         // reserved) is first resolved by its original key, never re-issued as
         // new input. Its result stays retained, so `recover` still answers it.
@@ -249,8 +289,15 @@ impl HostSession {
                 .ok_or(Error::Protocol("input sequence exhausted"))?,
             None => 1,
         };
-        let mut intent = [0; 16];
-        getrandom::fill(&mut intent).map_err(|_| Error::Unavailable(Unavailable::Transport))?;
+        let intent = match inline_attempt {
+            Some(attempt) => attempt,
+            None => {
+                let mut intent = [0; 16];
+                getrandom::fill(&mut intent)
+                    .map_err(|_| Error::Unavailable(Unavailable::Transport))?;
+                intent
+            }
+        };
         match self
             .owner
             .reserve(self.target(), intent, self.client, sequence, act)
@@ -960,6 +1007,14 @@ fn unit(completion: Completion) -> Result<()> {
         _ => Err(Error::Protocol("unexpected host input reply")),
     }
 }
+fn legacy_inline_result(entry: &Entry, attempt: [u8; 16]) -> Option<&Completion> {
+    entry
+        .streams
+        .iter()
+        .flat_map(|stream| &stream.results)
+        .find_map(|result| (result.reservation.intent == attempt).then_some(&result.completion))
+}
+
 fn submitted(completion: Completion) -> Result<InputSubmitOutcome> {
     match reply(completion)? {
         Reply::Submission(value) => Ok(submission(value)),
