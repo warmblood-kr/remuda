@@ -344,6 +344,83 @@ mod tests {
     }
 
     #[test]
+    fn paired_viewport_does_not_wrap_padding_into_extra_lines() {
+        use remuda_core::protocol::{collapse_runs, Response};
+
+        let rows = [
+            "first",
+            "",
+            "  second",
+            "abcdefghijklmnopqrst",
+            "uvwxyz",
+            "x  ",
+        ]
+        .into_iter()
+        .map(|text| {
+            let mut cells: Vec<_> = format!("{text:20}")
+                .chars()
+                .map(|ch| StyledCell {
+                    text: ch.to_string(),
+                    ..Default::default()
+                })
+                .collect();
+            if text == "x  " {
+                cells[1..3].fill_with(|| StyledCell {
+                    text: " ".into(),
+                    bg: Color::Idx(2),
+                    ..Default::default()
+                });
+            }
+            collapse_runs(&cells)
+        })
+        .collect();
+        let frame = decode_capture(
+            Ok(Response::StyledScreen {
+                rows,
+                wrapped: vec![false, false, false, true, false, false],
+                cursor: Cursor {
+                    row: 4,
+                    col: 6,
+                    visible: true,
+                },
+                scrollback_len: 0,
+                scrollback_total: 0,
+                instance_id: Some("session".into()),
+                output_version: None,
+            }),
+            Some("session"),
+            CaptureIdentity::Exact,
+            PreviewOutput::Compact,
+            true,
+        )
+        .unwrap();
+        let screen = styled(frame).unwrap();
+        let display = ViewportPolicy::Reflow.display(&screen, Some(Size::for_viewport(10, 24)));
+        let text: Vec<String> = display
+            .rows
+            .iter()
+            .map(|row| row.iter().map(|run| run.text.as_str()).collect())
+            .collect();
+        assert_eq!(
+            text,
+            [
+                "first",
+                "",
+                "  second",
+                "abcdefghij",
+                "klmnopqrst",
+                "uvwxyz",
+                "x  "
+            ]
+        );
+        assert_eq!(
+            display.wrapped,
+            [false, false, false, true, true, false, false]
+        );
+        assert_eq!(display.rows[6][1].bg, Color::Idx(2));
+    }
+
+    #[test]
     fn text_removes_controls_and_directional_formatting() {
         let frame = PreviewFrame {
             cells: vec![vec![StyledCell {

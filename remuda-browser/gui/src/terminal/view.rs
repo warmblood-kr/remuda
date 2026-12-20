@@ -103,10 +103,26 @@ impl Screen {
         let mut row = Vec::new();
         let mut used = 0;
         for (index, source) in self.rows.iter().enumerate() {
-            for run in source {
+            let wraps = self.wrapped.get(index).copied().unwrap_or(false);
+            let (body, tail) = if wraps {
+                (source.as_slice(), None)
+            } else {
+                // The host fills its grid with spaces. At a hard break, unused
+                // columns must not occupy additional rows in a narrower pane.
+                source
+                    .iter()
+                    .enumerate()
+                    .rev()
+                    .find_map(|(index, run)| {
+                        let text = without_unstyled_padding(run);
+                        (!text.is_empty()).then_some((&source[..index], Some((run, text))))
+                    })
+                    .unwrap_or_default()
+            };
+            for (run, text) in body.iter().map(|run| (run, run.text.as_str())).chain(tail) {
                 let width = if run.wide { 2 } else { 1 };
                 let mut start = 0;
-                for (offset, _) in run.text.grapheme_indices(true) {
+                for (offset, _) in text.grapheme_indices(true) {
                     if used + width > columns {
                         push_run_fragment(&mut row, run, start..offset);
                         reflowed.rows.push(std::mem::take(&mut row));
@@ -116,9 +132,9 @@ impl Screen {
                     }
                     used += width;
                 }
-                push_run_fragment(&mut row, run, start..run.text.len());
+                push_run_fragment(&mut row, run, start..text.len());
             }
-            if !self.wrapped.get(index).copied().unwrap_or(false) || index + 1 == self.rows.len() {
+            if !wraps || index + 1 == self.rows.len() {
                 reflowed.rows.push(std::mem::take(&mut row));
                 reflowed.wrapped.push(false);
                 used = 0;
@@ -233,6 +249,24 @@ impl Screen {
             }
         })
         .into_any_element()
+    }
+}
+
+#[cfg(any(target_os = "ios", target_os = "android", test))]
+fn without_unstyled_padding(run: &StyledRun) -> &str {
+    if run.fg == Color::Default
+        && run.bg == Color::Default
+        && run.hyperlink.is_none()
+        && !run.bold
+        && !run.dim
+        && !run.italic
+        && !run.underline
+        && !run.inverse
+        && !run.wide
+    {
+        run.text.trim_end_matches(' ')
+    } else {
+        &run.text
     }
 }
 
