@@ -558,6 +558,7 @@ impl LocalGui {
         use gpui_kit::base::input::{Enter, Escape};
 
         let submit_on_enter = draft.editor.submit_on_enter();
+        let editor = draft.editor.state.clone();
         let status = draft.notice.or_else(|| {
             (!can_reply).then_some("That question is no longer waiting · draft retained")
         });
@@ -568,9 +569,12 @@ impl LocalGui {
             .flex_col()
             .gap_1()
             .pt_2()
-            .capture_action(cx.listener(move |gui, action: &Enter, window, cx| {
+            .capture_action(cx.listener(move |gui, action: &Enter, _, cx| {
+                if crate::widgets::editing::consume_enter_during_composition(&editor, cx) {
+                    return;
+                }
                 if submit_on_enter && !action.shift && !action.secondary {
-                    gui.send_notification_reply(window, cx);
+                    gui.send_notification_reply(cx);
                     cx.stop_propagation();
                 }
             }))
@@ -580,7 +584,7 @@ impl LocalGui {
                     .reply_open
                     .as_ref()
                     .and_then(|id| gui.notifications.replies.get(id))
-                    .is_some_and(|draft| !draft.editor.composing(window, cx))
+                    .is_some_and(|draft| !draft.editor.is_composing(cx))
                 {
                     gui.dismiss_notification_reply(window, cx);
                     cx.stop_propagation();
@@ -608,8 +612,8 @@ impl LocalGui {
                         )
                         .debug_selector(|| "send-notification-reply".into())
                         .disabled(!can_reply || !draft.can_send(cx))
-                        .on_click(cx.listener(|gui, _, window, cx| {
-                            gui.send_notification_reply(window, cx);
+                        .on_click(cx.listener(|gui, _, _, cx| {
+                            gui.send_notification_reply(cx);
                         })),
                     )
                     .child(

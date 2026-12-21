@@ -1,6 +1,19 @@
 //! Platform presentation for the same input state and actions.
-use gpui::{AnyElement, Entity, IntoElement};
+use gpui::{AnyElement, App, Entity, IntoElement};
 use gpui_kit::base::input::{Input, InputState, Textarea, TextareaState};
+
+/// The platform IME owns marked text. If Enter reaches GPUI while it is still
+/// marked, neither a composer shortcut nor Kit's newline action may replace it.
+pub(crate) fn consume_enter_during_composition(
+    editor: &Entity<TextareaState>,
+    cx: &mut App,
+) -> bool {
+    if !editor.read(cx).is_composing() {
+        return false;
+    }
+    cx.stop_propagation();
+    true
+}
 
 pub(crate) fn text_area(state: &Entity<TextareaState>, touch: bool) -> AnyElement {
     #[cfg(any(target_os = "ios", target_os = "android", test))]

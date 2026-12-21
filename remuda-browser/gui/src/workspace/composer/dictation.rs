@@ -26,7 +26,7 @@ impl Dictation {
         if self.active() {
             self.notice = "Transcribing…".into();
         } else {
-            match DictatedText::new(editor, window, cx) {
+            match DictatedText::new(editor, cx) {
                 Ok(draft) => self.draft = Some(draft),
                 Err(error) => {
                     self.notice = error.into();

@@ -166,7 +166,8 @@ impl LocalGui {
         let state = self.conversation_state()?;
         let editor = state.editor.read(cx);
         let selection = editor.selected_range();
-        if state.group.is_some()
+        if editor.is_composing()
+            || state.group.is_some()
             || state.unconfirmed
             || self.conversation.mail_pending
             || !selection.is_empty()
@@ -363,7 +364,7 @@ impl LocalGui {
     pub(super) fn mention_key_down(
         &mut self,
         event: &KeyDownEvent,
-        window: &mut Window,
+        _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let key = event.keystroke.key.as_str();
@@ -382,11 +383,6 @@ impl LocalGui {
         let state = self
             .conversation_state_mut()
             .expect("a mention picker has a draft");
-        if state.editor.update(cx, |editor, cx| {
-            editor.marked_text_range(window, cx).is_some()
-        }) {
-            return;
-        }
         let last = candidates.len().saturating_sub(1);
         match key {
             "escape" => {
