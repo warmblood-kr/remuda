@@ -662,7 +662,7 @@ impl LocalGui {
         if self
             .line_input
             .as_ref()
-            .is_some_and(|editor| editor.composing(window, cx))
+            .is_some_and(|editor| editor.is_composing(cx))
         {
             return;
         }
@@ -676,6 +676,13 @@ impl LocalGui {
     fn submit_composer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         #[cfg(target_os = "ios")]
         if self.dictation.active() {
+            return;
+        }
+        if self
+            .line_input
+            .as_ref()
+            .is_some_and(|editor| editor.is_composing(cx))
+        {
             return;
         }
         if !self.input_current() {
@@ -694,9 +701,6 @@ impl LocalGui {
         let (Some(live), Some(editor)) = (&self.live, &mut self.line_input) else {
             return;
         };
-        if editor.composing(window, cx) {
-            return;
-        }
         if let Err(reason) = editor.insert_uploaded_image(window, cx) {
             self.live_notice = Some(reason);
             cx.notify();
@@ -740,7 +744,7 @@ impl LocalGui {
         let Some(editor) = &self.line_input else {
             return;
         };
-        if editor.composing(window, cx) {
+        if editor.is_composing(cx) {
             return;
         }
         let clipboard = cx.read_from_clipboard();
@@ -3079,6 +3083,8 @@ printf '\001'"#,
     fn composer_keys_edit_lines_and_restore_draft_after_recalling_history(
         cx: &mut gpui::TestAppContext,
     ) {
+        use gpui::EntityInputHandler;
+
         let (view, cx) = cx.add_window_view(|window, cx| {
             let mut gui = LocalGui::new();
             gui.catalog_state.sessions.replace(vec![row("agent")]);
@@ -3090,6 +3096,26 @@ printf '\001'"#,
             gui
         });
         cx.simulate_keystrokes("enter");
+        view.update_in(cx, |gui, window, cx| {
+            gui.line_input
+                .as_ref()
+                .unwrap()
+                .state
+                .update(cx, |editor, cx| {
+                    editor.replace_and_mark_text_in_range(None, "한", Some(1..1), window, cx);
+                });
+        });
+        cx.simulate_keystrokes("enter shift-enter");
+        view.update_in(cx, |gui, window, cx| {
+            assert!(!gui.line_submission.is_pending());
+            let editor = gui.line_input.as_mut().unwrap();
+            assert_eq!(editor.bytes(cx).unwrap(), "한\r".as_bytes());
+            editor.state.update(cx, |editor, cx| {
+                assert!(editor.is_composing());
+                editor.unmark_text(window, cx);
+                editor.set_value("", window, cx);
+            });
+        });
         view.update_in(cx, |gui, window, cx| {
             let editor = gui.line_input.as_mut().unwrap();
             editor.insert("previous input", window, cx);

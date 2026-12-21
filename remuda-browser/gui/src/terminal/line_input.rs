@@ -87,10 +87,8 @@ impl LineInput {
         self.state.update(cx, |state, cx| state.focus(window, cx));
     }
 
-    pub(crate) fn composing(&self, window: &mut Window, cx: &mut App) -> bool {
-        self.state.update(cx, |state, cx| {
-            state.marked_text_range(window, cx).is_some()
-        })
+    pub(crate) fn is_composing(&self, cx: &App) -> bool {
+        self.state.read(cx).is_composing()
     }
 
     pub(crate) fn insert(&self, text: &str, window: &mut Window, cx: &mut App) -> bool {
@@ -128,7 +126,7 @@ impl LineInput {
         let ImageUpload::Ready(uri) = upload else {
             return Err("Uploading image to Drive…");
         };
-        if self.composing(window, cx) {
+        if self.is_composing(cx) {
             return Ok(false);
         }
         let state = self.state.read(cx);
@@ -179,7 +177,7 @@ impl LineInput {
             }
             history.push_back(text.to_string());
         }
-        if !self.composing(window, cx) && self.state.read(cx).value().as_ref() == text {
+        if !self.is_composing(cx) && self.state.read(cx).value().as_ref() == text {
             self.state
                 .update(cx, |state, cx| state.set_value("", window, cx));
             self.recall = None;
@@ -187,7 +185,7 @@ impl LineInput {
     }
 
     pub(crate) fn history_key(&mut self, up: bool, window: &mut Window, cx: &mut App) -> bool {
-        if self.composing(window, cx) {
+        if self.is_composing(cx) {
             return false;
         }
         let state = self.state.read(cx);
@@ -240,7 +238,7 @@ impl LineInput {
 
     pub(crate) fn kill_line(&self, window: &mut Window, cx: &mut App) {
         self.state.update(cx, |state, cx| {
-            if state.marked_text_range(window, cx).is_some() {
+            if state.is_composing() {
                 return;
             }
             let text = state.value();
@@ -292,11 +290,11 @@ mod tests {
                 state.replace_and_mark_text_in_range(None, "ㅎ", Some(1..1), window, cx);
                 state.replace_and_mark_text_in_range(None, "한", Some(1..1), window, cx);
             });
-            assert!(editor.composing(window, cx));
+            assert!(editor.is_composing(cx));
             editor.state.update(cx, |state, cx| {
                 state.replace_text_in_range(None, "한", window, cx);
             });
-            assert!(!editor.composing(window, cx));
+            assert!(!editor.is_composing(cx));
             editor.insert("글 🌿", window, cx);
             assert_eq!(editor.bytes(cx).unwrap(), "한글 🌿\r".as_bytes());
         });
@@ -360,7 +358,7 @@ mod tests {
             });
             editor.complete_image_upload(Some(uri.into()));
             assert_eq!(editor.insert_uploaded_image(window, cx), Ok(false));
-            assert!(editor.composing(window, cx));
+            assert!(editor.is_composing(cx));
             editor.state.update(cx, |state, cx| {
                 state.replace_text_in_range(None, "한", window, cx);
             });

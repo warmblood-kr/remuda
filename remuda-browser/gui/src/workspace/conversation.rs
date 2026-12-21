@@ -18,10 +18,10 @@ use super::{
     session_tree::{action_button, action_control},
     LocalGui, Selection,
 };
-use crate::theme::theme;
+use crate::{theme::theme, widgets::editing};
 use gpui::{
-    div, prelude::*, px, rgb, App, Context, Entity, EntityInputHandler, FocusHandle, KeyBinding,
-    Pixels, ScrollEvent, ScrollHandle, ScrollSource, SharedString, TouchPhase, Window,
+    div, prelude::*, px, rgb, App, Context, Entity, FocusHandle, KeyBinding, Pixels, ScrollEvent,
+    ScrollHandle, ScrollSource, SharedString, TouchPhase, Window,
 };
 use gpui_kit::{
     assets::IconName,
@@ -1217,7 +1217,7 @@ impl Conversation {
                     let cleared = self.editor.update(cx, |editor, cx| {
                         if attachments::message_text(editor.value().as_ref(), &self.attachments)
                             == text
-                            && editor.marked_text_range(window, cx).is_none()
+                            && !editor.is_composing()
                         {
                             editor.set_value("", window, cx);
                             self.attachments.clear();
@@ -2612,6 +2612,9 @@ impl LocalGui {
         let Some(state) = self.conversation_state_mut() else {
             return;
         };
+        if state.editor.read(cx).is_composing() {
+            return;
+        }
         let text =
             attachments::message_text(state.editor.read(cx).value().as_ref(), &state.attachments);
         if state.unconfirmed
@@ -2623,9 +2626,6 @@ impl LocalGui {
                 && state.group.is_none()
                 && state.reply_to.is_none())
             || text.len() > 64 * 1024
-            || state.editor.update(cx, |editor, cx| {
-                editor.marked_text_range(window, cx).is_some()
-            })
         {
             return;
         }
@@ -3134,6 +3134,7 @@ impl LocalGui {
             )
             .on_click(cx.listener(|this, _, window, cx| this.send_conversation(window, cx)));
 
+        let editor = state.editor.clone();
         presentation::content_column()
             .debug_selector(|| "conversation-composer".into())
             .flex()
@@ -3203,13 +3204,15 @@ impl LocalGui {
                             }))
                             .capture_key_down(cx.listener(Self::mention_key_down))
                             .capture_action(cx.listener(move |gui, enter: &Enter, window, cx| {
-                                if !enter.shift && !gui.conversation_composition_active(window, cx)
+                                if editing::consume_enter_during_composition(&editor, cx)
+                                    || enter.shift
                                 {
-                                    if !disabled && !gui.accept_mention(None, window, cx) {
-                                        gui.send_conversation(window, cx);
-                                    }
-                                    cx.stop_propagation();
+                                    return;
                                 }
+                                if !disabled && !gui.accept_mention(None, window, cx) {
+                                    gui.send_conversation(window, cx);
+                                }
+                                cx.stop_propagation();
                             }))
                             .capture_action(cx.listener(
                                 |gui, _: &gpui_kit::base::input::Paste, window, cx| {
@@ -3222,21 +3225,10 @@ impl LocalGui {
                                     }
                                 },
                             ))
-                            .child(crate::widgets::editing::text_area(
-                                &state.editor,
-                                self.platform.mobile,
-                            )),
+                            .child(editing::text_area(&state.editor, self.platform.mobile)),
                     )
                     .child(send),
             )
-    }
-
-    fn conversation_composition_active(&self, window: &mut Window, cx: &mut App) -> bool {
-        self.conversation_state().is_some_and(|state| {
-            state.editor.update(cx, |editor, cx| {
-                editor.marked_text_range(window, cx).is_some()
-            })
-        })
     }
 
     fn overview_reply_control(

@@ -31,12 +31,8 @@ impl MarkedTranscript {
 }
 
 impl DictatedText {
-    pub(crate) fn new(
-        editor: &LineInput,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> Result<Self, &'static str> {
-        if editor.composing(window, cx) {
+    pub(crate) fn new(editor: &LineInput, cx: &App) -> Result<Self, &'static str> {
+        if editor.is_composing(cx) {
             return Err("Finish composing text before starting dictation.");
         }
         Ok(Self {
@@ -68,7 +64,7 @@ impl DictatedText {
                 }
                 (segment.range.clone(), segment.preview.len())
             } else {
-                if state.marked_text_range(window, cx).is_some() {
+                if state.is_composing() {
                     return Err("Dictation stopped because keyboard composition started.");
                 }
                 let selection = state.selected_text_range(false, window, cx).ok_or(EDITED)?;
@@ -150,19 +146,19 @@ mod tests {
             editor.state.update(cx, |state, cx| {
                 state.set_selected_range(prefix.len()..prefix.len() + "old".len(), cx);
             });
-            let mut draft = DictatedText::new(editor, window, cx).unwrap();
+            let mut draft = DictatedText::new(editor, cx).unwrap();
 
             draft.update("한", false, window, cx).unwrap();
             assert_eq!(editor.state.read(cx).value().as_ref(), "앞 🌿 한 뒤");
-            assert!(editor.composing(window, cx));
+            assert!(editor.is_composing(cx));
             draft.update("한국 🌱", false, window, cx).unwrap();
             assert_eq!(editor.state.read(cx).value().as_ref(), "앞 🌿 한국 🌱 뒤");
             draft.update("한국어 ", true, window, cx).unwrap();
-            assert!(!editor.composing(window, cx));
+            assert!(!editor.is_composing(cx));
 
             draft.update("Hel", false, window, cx).unwrap();
             draft.update("Hello", true, window, cx).unwrap();
-            assert!(!editor.composing(window, cx));
+            assert!(!editor.is_composing(cx));
             assert_eq!(
                 editor.bytes(cx).unwrap(),
                 "앞 🌿 한국어 Hello 뒤\r".as_bytes()
@@ -182,10 +178,10 @@ mod tests {
             editor.state.update(cx, |state, cx| {
                 state.set_selected_range(7..10, cx);
             });
-            let mut draft = DictatedText::new(editor, window, cx).unwrap();
+            let mut draft = DictatedText::new(editor, cx).unwrap();
             draft.update("temporary", false, window, cx).unwrap();
             draft.cancel(window, cx);
-            assert!(!editor.composing(window, cx));
+            assert!(!editor.is_composing(cx));
             assert_eq!(editor.state.read(cx).value().as_ref(), "before old after");
 
             editor.state.update(cx, |state, cx| {

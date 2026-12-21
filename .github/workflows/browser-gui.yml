@@ -79,6 +79,8 @@ jobs:
           binary_conversation_attachment_keeps_the_original_for_download
           windows_bitmap_is_used_even_when_the_platform_returns_text
           composer_keys_edit_lines_and_restore_draft_after_recalling_history
+          conversation_scrolls_from_recent_topics_and_replies_in_the_open_thread
+          threads_overview_sends_to_the_recorded_reply_target
           session_sidebar_scrolls_without_scrolling_the_terminal
           compact_threads_return_to_both_origins_with_one_draft
           node_membership_edits_by_fingerprint_and_confirms_revocation
@@ -122,6 +124,10 @@ jobs:
           notification_reveals_the_exact_reply_outside_the_first_history_page
           local_gui_reuses_the_open_window_and_recreates_a_closed_one
           peer_branches_fold_independently_and_preserve_the_preview
+          composer_keys_edit_lines_and_restore_draft_after_recalling_history
+          conversation_scrolls_from_recent_topics_and_replies_in_the_open_thread
+          threads_overview_sends_to_the_recorded_reply_target
+          inline_reply_keeps_the_workspace_and_uses_the_alerts_terminal
           compact_threads_return_to_both_origins_with_one_draft
           node_membership_edits_by_fingerprint_and_confirms_revocation
       - if: runner.os == 'macOS'
