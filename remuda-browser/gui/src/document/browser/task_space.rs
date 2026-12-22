@@ -29,6 +29,7 @@ pub(super) struct Choice {
 pub(super) struct Item {
     id: String,
     title: String,
+    state: Option<String>,
 }
 
 #[derive(serde::Deserialize)]
@@ -617,10 +618,11 @@ impl Browser {
                             .hover(|el| el.bg(rgb(theme().control_hover)))
                             .child(item.title.clone())
                             .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(rgb(theme().muted))
-                                    .child(id.clone()),
+                                div().text_xs().text_color(rgb(theme().muted)).child(
+                                    item.state
+                                        .as_ref()
+                                        .map_or_else(|| id.clone(), |s| format!("{s} · {id}")),
+                                ),
                             )
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 if let Some(drive) = &mut this.drive {

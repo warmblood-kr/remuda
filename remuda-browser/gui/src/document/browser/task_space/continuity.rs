@@ -6,6 +6,7 @@ use serde::Deserialize;
 #[serde(default)]
 pub(crate) struct Continuity {
     flow: bool,
+    local_title: bool,
     library: Option<Vec<Rule>>,
     pub(super) delivery: Option<Delivery>,
     role_folders: bool,
@@ -668,6 +669,13 @@ impl Continuity {
         };
         if let Some(editor) = drive.task_editor.as_ref().filter(|e| e.id == id) {
             return panel.child(editor.render(drive, cx)).into_any_element();
+        }
+        if self.local_title {
+            panel = panel.child(control(
+                op("rename", "Rename on this computer", &["Private task name"]),
+                vec![title.to_owned()],
+                cx,
+            ));
         }
         if let Some(d) = &self.delivery {
             panel = panel.child(d.request.clone());
