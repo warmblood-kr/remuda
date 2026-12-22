@@ -3511,6 +3511,8 @@ printf '\001'"#,
         });
         cx.simulate_resize(gpui::size(px(1000.), px(540.)));
         let tree = cx.read(|app| view.read(app).tree_scroll.bounds());
+        let sidebar = cx.debug_bounds("session-sidebar").unwrap();
+        assert_eq!(tree.right(), sidebar.right());
         cx.simulate_event(gpui::ScrollEvent {
             position: tree.center(),
             delta: gpui::ScrollDelta::Lines(gpui::point(0., -6.)),

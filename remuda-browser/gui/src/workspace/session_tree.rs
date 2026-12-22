@@ -11,6 +11,8 @@ use gpui::{AnyElement, MouseButton, NavigationDirection};
 use gpui_kit::assets::IconName;
 use gpui_kit::base::{Button, SelectableText, Tab, Tabs, Toggle};
 
+const SIDEBAR_PADDING: gpui::Rems = gpui::rems(0.75);
+
 fn render_node_metric(
     metric: remuda_client_core::node_status::Metric,
     stale: bool,
@@ -1035,6 +1037,44 @@ impl LocalGui {
         )
     }
 
+    fn render_session_list(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let entries = self.entries();
+        let empty = entries.is_empty();
+        let scrollbar_width = px(12.);
+        div()
+            .relative()
+            .flex_1()
+            .min_h_0()
+            .mx(-SIDEBAR_PADDING)
+            .child(
+                div()
+                    .id("node-tree")
+                    .debug_selector(|| "node-tree".into())
+                    .size_full()
+                    .min_h_0()
+                    .pl(SIDEBAR_PADDING)
+                    .pr(scrollbar_width)
+                    .overflow_y_scroll()
+                    .track_scroll(&self.tree_scroll)
+                    .children(entries.into_iter().map(|entry| self.render_entry(entry, cx)))
+                    .when(empty, |list| {
+                        list.child(div().p_2().text_sm().child("No matching sessions or nodes"))
+                    }),
+            )
+            .child(
+                crate::widgets::vertical_scrollbar(
+                    &self.tree_scroll,
+                    gpui_kit::base::ScrollbarMode::Scrolling,
+                    theme(),
+                )
+                .styles(|styles| {
+                    styles
+                        .track(|track| track.width(scrollbar_width))
+                        .thumb(|thumb| thumb.inset(px(0.)))
+                }),
+            )
+    }
+
     fn render_entry(&self, entry: Entry<'_>, cx: &mut Context<Self>) -> AnyElement {
         match entry {
             Entry::Recovery(node, slot) => {
@@ -1454,7 +1494,7 @@ impl Render for LocalGui {
             .flex_col()
             .bg(rgb(theme().sidebar))
             .text_color(rgb(theme().fg))
-            .p_3()
+            .p(SIDEBAR_PADDING)
             .w(px(panel_width))
             .h_full()
             .occlude()
@@ -1690,8 +1730,6 @@ impl Render for LocalGui {
         } else {
             (session_layout, None)
         };
-        let entries = self.entries();
-        let empty = entries.is_empty();
         let show_help = self.show_help;
         let filtered = self.attention_only;
         let sidebar_scrim = div()
@@ -2005,33 +2043,7 @@ impl Render for LocalGui {
                                 ),
                         )
                     })
-                    .when(!show_help, |d| {
-                        d.child(crate::widgets::scroll_area(
-                            &self.tree_scroll,
-                            gpui_kit::base::ScrollbarMode::Scrolling,
-                            theme(),
-                            div()
-                                .id("node-tree")
-                                .debug_selector(|| "node-tree".into())
-                                .flex_1()
-                                .min_h_0()
-                                .overflow_y_scroll()
-                                .track_scroll(&self.tree_scroll)
-                                .children(
-                                    entries
-                                        .into_iter()
-                                        .map(|entry| self.render_entry(entry, cx)),
-                                )
-                                .when(empty, |d| {
-                                    d.child(
-                                        div()
-                                            .p_2()
-                                            .text_sm()
-                                            .child("No matching sessions or nodes"),
-                                    )
-                                }),
-                        ))
-                    })
+                    .when(!show_help, |d| d.child(self.render_session_list(cx)))
                 }),
             )))
             .when(docked || self.resize_start.is_some(), |root| {
