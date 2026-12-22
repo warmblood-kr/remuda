@@ -8,6 +8,7 @@ use gpui::Focusable;
 pub(super) enum Action {
     Index,
     Create(String),
+    Begin(String, String, String),
     Change(String, continuity::Operation, Vec<String>),
     Upload(String, std::path::PathBuf),
     Inspect(String),
@@ -27,6 +28,7 @@ pub(super) struct Item {
 pub(super) enum Page {
     Index {
         tasks: Vec<Item>,
+        start_ticket: Option<String>,
     },
     Detail {
         id: String,
@@ -100,6 +102,21 @@ impl Action {
                     args.push(remuda::mcp::lua_string(value));
                 }
                 args.join(",")
+            }
+            Self::Begin(ticket, kind, text) => {
+                if !matches!(kind.as_str(), "codex" | "claude" | "opencode")
+                    || text.trim().is_empty()
+                    || text.len() > 4096
+                    || text.contains('\0')
+                {
+                    return Err("Enter a request up to 4096 bytes.".into());
+                }
+                format!(
+                    "'begin','{}','{}',{}",
+                    checked_id(ticket)?,
+                    kind,
+                    remuda::mcp::lua_string(text)
+                )
             }
             Self::Create(title) => {
                 if title.trim().is_empty()
@@ -204,7 +221,7 @@ impl Action {
                 Self::Change(id, _, _) | Self::Complete(id) | Self::Reopen(id) => {
                     Self::Inspect(id).request()?
                 }
-                Self::Create(_) => {
+                Self::Create(_) | Self::Begin(..) => {
                     let id = checked_id(result.split_whitespace().next().unwrap_or_default())?;
                     Self::Inspect(id.to_owned()).request()?
                 }
@@ -318,31 +335,75 @@ impl Browser {
             .p_2()
             .text_sm();
         match page {
-            Page::Index { tasks } => {
+            Page::Index {
+                tasks,
+                start_ticket,
+            } => {
                 if let Some(input) = &drive.task_title {
                     let input = input.clone();
-                    list = list
-                        .child(crate::widgets::editing::text_field(&input, false))
-                        .child(
-                            action_button("task-create", "Create")
-                                .disabled(drive.directory_pending())
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    let name = input.read(cx).value().trim().to_owned();
-                                    if let Some(drive) = &mut this.drive {
-                                        drive.send(DriveAction::Tasks(Action::Create(name)));
-                                    }
-                                    cx.notify();
-                                })),
+                    list = list.child(crate::widgets::editing::text_field(&input, false));
+                    if let Some(ticket) = start_ticket {
+                        list=list.child("Start in a new local folder. Only a generic task name is published to Drive.");
+                        for (key, label, kind) in [
+                            ("begin-codex", "Start with Codex", "codex"),
+                            ("begin-claude", "Claude Code", "claude"),
+                            ("begin-opencode", "OpenCode", "opencode"),
+                        ] {
+                            let ticket = ticket.clone();
+                            let field = input.clone();
+                            list = list.child(
+                                action_button(key, label)
+                                    .disabled(drive.directory_pending())
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        let request = field.read(cx).value().trim().to_owned();
+                                        if let Some(d) = &mut this.drive {
+                                            if !d.directory_pending() {
+                                                d.send(DriveAction::Tasks(Action::Begin(
+                                                    ticket.clone(),
+                                                    kind.into(),
+                                                    request,
+                                                )));
+                                            }
+                                        }
+                                        cx.notify();
+                                    })),
+                            );
+                        }
+                        list = list.child(
+                            "Or publish the text as a shared Drive title without starting an agent",
                         );
+                    }
+                    list = list.child(
+                        action_button("task-create", "Create shared title")
+                            .disabled(drive.directory_pending())
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                let name = input.read(cx).value().trim().to_owned();
+                                if let Some(drive) = &mut this.drive {
+                                    drive.send(DriveAction::Tasks(Action::Create(name)));
+                                }
+                                cx.notify();
+                            })),
+                    );
                 } else {
                     bar = bar.child(
-                        action_button("new-task", "New")
+                        action_button("new-task", "New task")
                             .disabled(drive.directory_pending())
                             .on_click(cx.listener(|this, _, window, cx| {
                                 if let Some(drive) = &mut this.drive {
+                                    let quick = matches!(
+                                        drive.tasks,
+                                        Some(Page::Index {
+                                            start_ticket: Some(_),
+                                            ..
+                                        })
+                                    );
                                     let field = cx.new(|cx| {
                                         gpui_kit::base::input::InputState::new(window, cx)
-                                            .placeholder("Task title")
+                                            .placeholder(if quick {
+                                                "What would you like to do?"
+                                            } else {
+                                                "Task title"
+                                            })
                                     });
                                     field.read(cx).focus_handle(cx).focus(window, cx);
                                     drive.task_title = Some(field);

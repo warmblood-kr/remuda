@@ -30,6 +30,8 @@ struct Binding {
 }
 #[derive(Deserialize)]
 struct Conversation {
+    #[serde(default)]
+    truncated: bool,
     text: String,
     original: bool,
 }
@@ -713,7 +715,7 @@ impl Continuity {
                 panel = panel.child(actions);
             }
         }
-        for binding in &self.bindings {
+        for (idx, binding) in self.bindings.iter().enumerate() {
             if let Some(message) = &binding.conversation {
                 panel = panel
                     .child(if message.original {
@@ -722,6 +724,20 @@ impl Continuity {
                         "Latest message"
                     })
                     .child(message.text.clone());
+                if message.truncated {
+                    panel = panel.child("Excerpt only. Open Inbox for the full message.");
+                } else {
+                    let text = message.text.clone();
+                    panel = panel.child(
+                        styled_action_button(Button::new(("copy-message", idx)))
+                            .child("Copy message")
+                            .on_click(cx.listener(move |_, _, _, cx| {
+                                cx.write_to_clipboard(gpui::ClipboardItem::new_string(
+                                    text.clone(),
+                                ));
+                            })),
+                    );
+                }
                 if let Some(journal) = self.journal.as_ref().filter(|_| open) {
                     let copy = Operation {
                         label: "Use as private note",
