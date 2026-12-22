@@ -30,6 +30,7 @@ pub(super) struct Item {
     id: String,
     title: String,
     state: Option<String>,
+    progress: Option<String>,
 }
 
 #[derive(serde::Deserialize)]
@@ -619,8 +620,9 @@ impl Browser {
                             .child(item.title.clone())
                             .child(
                                 div().text_xs().text_color(rgb(theme().muted)).child(
-                                    item.state
+                                    item.progress
                                         .as_ref()
+                                        .or(item.state.as_ref())
                                         .map_or_else(|| id.clone(), |s| format!("{s} · {id}")),
                                 ),
                             )
