@@ -6,6 +6,7 @@ use serde::Deserialize;
 #[serde(default)]
 pub(crate) struct Continuity {
     flow: bool,
+    library: Option<Vec<Rule>>,
     pub(super) delivery: Option<Delivery>,
     role_folders: bool,
     restore_team: bool,
@@ -47,6 +48,8 @@ struct Conversation {
 }
 #[derive(Default, Deserialize)]
 struct Team {
+    #[serde(default)]
+    guidance: Vec<Rule>,
     version: Option<String>,
     roles: Vec<Seat>,
     instructions: Option<String>,
@@ -54,6 +57,13 @@ struct Team {
     guide_hash: Option<String>,
     pattern: Option<String>,
     guide: Option<String>,
+}
+#[derive(Deserialize)]
+struct Rule {
+    id: String,
+    scope: String,
+    label: String,
+    body: String,
 }
 #[derive(Deserialize)]
 struct Seat {
@@ -348,6 +358,9 @@ impl Editor {
                 }
             }
         }
+        if operation.verb == "configure" {
+            panel=panel.child(self.args[2].clone()).child("Changes future launches on this task only. Running roles keep their current instructions.");
+        }
         if operation.verb == "method" {
             panel=panel.child("On this computer only. Writer → reviewer → writer for corrections → you. Only the role settings and instructions below are reused. No previous files or permissions.");
             if let Some(Page::Detail { continuity, .. }) = &drive.tasks {
@@ -369,7 +382,7 @@ impl Editor {
         }
         if !choosing
             && operation.fields.is_empty()
-            && !matches!(operation.verb, "invite" | "approve")
+            && !matches!(operation.verb, "invite" | "approve" | "configure")
         {
             panel = panel.child(format!("Confirm {} for {}?", operation.label, self.args[0]));
         }
@@ -505,7 +518,9 @@ impl Editor {
                                         .map(|input| input.read(cx).value().trim().to_owned())
                                         .collect()
                                 };
-                                if operation.verb == "brief" {
+                                if operation.verb == "configure" {
+                                    values.truncate(2);
+                                } else if operation.verb == "brief" {
                                     values.splice(0..0, args[2..].iter().cloned());
                                 } else if operation.verb == "adopt" {
                                     if values[0].is_empty() {
@@ -732,6 +747,39 @@ impl Continuity {
                         .child(control(OFFER, vec![], cx))
                         .child(control(NOTE, vec![], cx)),
                 );
+            }
+            if let Some(lib) = &self.library {
+                if open && !team.roles.is_empty() {
+                    panel=panel.child("Local guidance · product and process reach all roles. Role rules reach that role only.");
+                    let available = lib.iter().filter(|rule| {
+                        !team.guidance.iter().any(|r| r.scope == rule.scope)
+                            && rule
+                                .scope
+                                .strip_prefix("role:")
+                                .is_none_or(|role| team.roles.iter().any(|s| s.role == role))
+                    });
+                    for rule in team.guidance.iter().chain(available) {
+                        let used = team.guidance.iter().any(|r| r.id == rule.id);
+                        let label = format!("{} · {} · {}", rule.scope, rule.label, rule.body);
+                        panel = panel.child(label.clone()).child(control(
+                            op(
+                                "configure",
+                                if used {
+                                    "Remove from this task"
+                                } else {
+                                    "Use on next launch"
+                                },
+                                &[],
+                            ),
+                            vec![
+                                rule.id.clone(),
+                                team.version.clone().unwrap_or_else(|| "-".into()),
+                                label,
+                            ],
+                            cx,
+                        ));
+                    }
+                }
             }
             if let Some(guide) = &team.instructions {
                 panel = panel

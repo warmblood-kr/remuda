@@ -244,6 +244,29 @@ impl Journal {
             }
             panel = panel.child(div().text_xs().child(format!("From note {}", latest.entry)));
             if open {
+                if task.library.is_some() {
+                    panel = panel.child(control(
+                        op(
+                            "learn",
+                            "Keep a rule for next time",
+                            &[
+                                "Scope · product, process or role:NAME",
+                                "Name",
+                                "Edit down to the reusable instruction",
+                            ],
+                        ),
+                        vec![
+                            "product".into(),
+                            String::new(),
+                            if latest.reason == "-" {
+                                String::new()
+                            } else {
+                                latest.reason.clone()
+                            },
+                        ],
+                        cx,
+                    ));
+                }
                 if let Some(team) = task.team.as_ref().filter(|t| !t.roles.is_empty()) {
                     panel = panel.child(control(
                         op(

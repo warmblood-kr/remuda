@@ -49,6 +49,9 @@ impl Continuity {
         if let Some(guide) = &team.instructions {
             panel = panel.child(guide.clone());
         }
+        for rule in &team.guidance {
+            panel = panel.child(format!("{} · {} · {}", rule.scope, rule.label, rule.body));
+        }
         for (i, (_, seat)) in team.hierarchy().into_iter().enumerate() {
             let Some(run) = self.available(&seat.role) else {
                 let state = self.executions.iter().find(|e| e.role == seat.role);
