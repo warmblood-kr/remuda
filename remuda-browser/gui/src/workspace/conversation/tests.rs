@@ -33,6 +33,7 @@ impl Inbox for Fixture {
             InboxOp::ReplyEvents { .. } => json!({ "events": [], "after_seq": 0 }),
             InboxOp::Reply { .. } => return Ok(Response::Uncertain),
             InboxOp::ScheduledMail { .. } => panic!("unexpected schedule request"),
+            InboxOp::SessionInbox { .. } => panic!("unexpected session inbox request"),
             InboxOp::ThreadRoster { .. }
             | InboxOp::ThreadSend { .. }
             | InboxOp::ThreadAdmit { .. }
