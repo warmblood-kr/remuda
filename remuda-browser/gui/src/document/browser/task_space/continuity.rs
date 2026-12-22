@@ -21,8 +21,37 @@ struct Journal {
 }
 #[derive(Deserialize)]
 struct Entry {
+    review: Option<Review>,
     entry: String,
     body: String,
+}
+#[derive(Deserialize)]
+struct Review {
+    run: String,
+    role: String,
+    invitation: String,
+    accepted: i64,
+    answer: String,
+}
+impl Review {
+    fn status(&self, active: bool) -> &str {
+        if !self.answer.is_empty() {
+            return "Answered";
+        }
+        if self.run.is_empty() {
+            return "Private · awaiting assignment";
+        }
+        if !active {
+            return "Execution ended · choose a replacement";
+        }
+        if self.accepted == 1 {
+            return "Accepted · awaiting reply";
+        }
+        if self.invitation.is_empty() {
+            return "Delivery unknown · check Inbox";
+        }
+        "Invitation queued · waiting for acceptance"
+    }
 }
 #[derive(Deserialize)]
 struct Binding {
@@ -56,6 +85,7 @@ struct Seat {
 }
 #[derive(Deserialize)]
 struct Execution {
+    run: Option<String>,
     role: String,
     revision: String,
     approval: Option<String>,
@@ -92,6 +122,8 @@ const fn op(verb: &'static str, label: &'static str, fields: &'static [&'static 
         fields,
     }
 }
+const QUEUE: Operation = op("queue", "Save for review", &[]);
+const INVITE: Operation = op("invite", "Request review", &[]);
 const RECORD: Operation = op(
     "record",
     "Add private note",
@@ -235,12 +267,34 @@ impl Editor {
                 }
             }
         }
+        if operation.verb == "queue" {
+            panel = panel.child(format!(
+                "Keep this note private until you invite a specific {} execution.",
+                self.args[1]
+            ));
+        }
+        if operation.verb == "invite" {
+            if let Some(Page::Detail { continuity, .. }) = &drive.tasks {
+                if let Some(entry) = continuity
+                    .journal
+                    .as_ref()
+                    .and_then(|j| j.entries.iter().find(|e| e.entry == self.args[0]))
+                {
+                    panel = panel
+                        .child(format!(
+                            "Share only this note with {} after acceptance?",
+                            self.args[1]
+                        ))
+                        .child(entry.body.clone());
+                }
+            }
+        }
         if operation.verb == "start" {
             panel = panel.child(
                 "Confirm the folder and request before starting. Only choose a folder you trust.",
             );
         }
-        if operation.fields.is_empty() {
+        if operation.fields.is_empty() && operation.verb != "invite" {
             panel = panel.child(format!("Confirm {} for {}?", operation.label, self.args[0]));
         }
         for (index, (name, input)) in operation.fields.iter().zip(&self.inputs).enumerate() {
@@ -399,9 +453,72 @@ impl Continuity {
                 ));
             }
             for item in &journal.entries {
+                let status = match &item.review {
+                    None => "Private".to_owned(),
+                    Some(r) => {
+                        let active = self
+                            .executions
+                            .iter()
+                            .any(|e| e.run.as_ref() == Some(&r.run));
+                        format!("{} · {}", r.role, r.status(active))
+                    }
+                };
                 panel = panel
-                    .child(div().text_xs().child(format!("Private · {}", item.entry)))
+                    .child(div().text_xs().child(format!("{status} · {}", item.entry)))
                     .child(item.body.clone());
+                if let Some(review) = &item.review {
+                    if !review.answer.is_empty() {
+                        panel = panel.child(format!("{} replied · {}", review.role, review.answer));
+                        continue;
+                    }
+                }
+                if !open {
+                    continue;
+                }
+                if item.review.is_none() {
+                    for seat in self.team.iter().flat_map(|t| &t.roles) {
+                        if !self
+                            .executions
+                            .iter()
+                            .any(|e| e.role == seat.role && e.run.is_some())
+                        {
+                            panel = panel.child(
+                                div()
+                                    .flex()
+                                    .flex_wrap()
+                                    .gap_1()
+                                    .child(seat.role.clone())
+                                    .child(control(
+                                        QUEUE,
+                                        vec![item.entry.clone(), seat.role.clone()],
+                                        cx,
+                                    )),
+                            );
+                        }
+                    }
+                }
+                for execution in &self.executions {
+                    let Some(run) = &execution.run else { continue };
+                    if item
+                        .review
+                        .as_ref()
+                        .is_some_and(|r| r.role != execution.role || r.run == *run)
+                    {
+                        continue;
+                    }
+                    panel = panel.child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .gap_1()
+                            .child(execution.role.clone())
+                            .child(control(
+                                INVITE,
+                                vec![item.entry.clone(), execution.role.clone(), run.clone()],
+                                cx,
+                            )),
+                    );
+                }
             }
         }
         if open

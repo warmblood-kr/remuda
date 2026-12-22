@@ -312,18 +312,29 @@ impl Browser {
                 roles,
                 continuity,
             } => {
-                bar = bar.child(match state.as_str() {
-                    "completed" => {
-                        self.task_button("task-reopen", "Reopen", Action::Reopen(id.clone()), cx)
-                    }
-                    "open" => self.task_button(
-                        "task-complete",
-                        "Complete",
-                        Action::Complete(id.clone()),
+                bar = bar
+                    .flex_wrap()
+                    .child(self.task_button(
+                        "task-refresh",
+                        "Refresh",
+                        Action::Inspect(id.clone()),
                         cx,
-                    ),
-                    _ => return div().child("Unknown task state").into_any_element(),
-                });
+                    ))
+                    .child(match state.as_str() {
+                        "completed" => self.task_button(
+                            "task-reopen",
+                            "Reopen",
+                            Action::Reopen(id.clone()),
+                            cx,
+                        ),
+                        "open" => self.task_button(
+                            "task-complete",
+                            "Complete",
+                            Action::Complete(id.clone()),
+                            cx,
+                        ),
+                        _ => return div().child("Unknown task state").into_any_element(),
+                    });
                 list = list
                     .child(div().child(title.clone()))
                     .child(
