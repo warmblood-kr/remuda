@@ -6,7 +6,7 @@ impl Thread {
         &self,
         mut panel: gpui::Div,
         open: bool,
-        journal: Option<&Journal>,
+        task: &Continuity,
         control: &mut impl FnMut(Operation, Vec<String>, &mut Context<Browser>) -> Button,
         cx: &mut Context<Browser>,
     ) -> gpui::Div {
@@ -26,9 +26,30 @@ impl Thread {
             if message.truncated {
                 panel = panel.child("Excerpt only · open Inbox for the full message.");
             }
-            if let (true, Some(source), Some(journal)) = (open, &message.source, journal) {
-                panel = panel.child(control(CHOOSE, journal.mail_choice(&self.role, source), cx));
+            if let (true, Some(source), Some(journal)) =
+                (open, &message.source, task.journal.as_ref())
+            {
+                if task.drafts {
+                    panel = panel.child(control(
+                        EXCERPT,
+                        excerpt_args(&message.text, &journal.ticket, &self.role, source),
+                        cx,
+                    ));
+                }
+                if message.text.len() <= 4096 && !message.truncated {
+                    panel =
+                        panel.child(control(CHOOSE, journal.mail_choice(&self.role, source), cx));
+                } else {
+                    panel = panel.child("Select an excerpt of up to 4096 bytes to review.");
+                }
             }
+        }
+        if self.focused {
+            panel = panel.child(control(
+                op("thread", "All replies in this assignment", &[]),
+                vec![self.role.clone()],
+                cx,
+            ));
         }
         if let Some(cursor) = &self.older {
             panel = panel.child(control(
@@ -109,4 +130,27 @@ fn inbox_choice_carries_source_and_prior_without_forwarding_the_thread() {
             .mail_choice(&thread.role, thread.messages[0].source.as_ref().unwrap()),
         ["", "ticket", "assistant", "mail", "old"]
     );
+}
+
+#[test]
+fn edited_briefs_keep_the_reviewed_message_and_execution() {
+    let args = excerpt_args("original", "entry", "author", "source");
+    let mut values = vec!["edited".into()];
+    EXCERPT.prepare(&args, &mut values);
+    assert_eq!(values, ["entry", "author", "source", "edited"]);
+    let mut brief = vec!["revision".into()];
+    op("revise", "", &["text"]).prepare(&args, &mut brief);
+    assert_eq!(brief, ["entry", "author", "source", "revision"]);
+}
+
+#[test]
+fn export_preview_omits_private_reason_and_rejects_another_decision() {
+    let task:Continuity=serde_json::from_value(serde_json::json!({
+      "journal":{"ticket":"t","entries":[],"decisions":[{"ticket":"d","entry":"note","reason":"SECRET-REASON","body":"Friday"}]}
+    })).unwrap();
+    let j = task.journal.unwrap();
+    let body = j.preview("export", &["d".into()]).unwrap();
+    assert!(body.contains("Friday") && !body.contains("SECRET-REASON"));
+
+    assert!(j.preview("export", &["old".into()]).is_none());
 }

@@ -1,6 +1,5 @@
-use super::node_operations::NodeTarget;
-use remuda_core::workspace::agent_recovery::{Phase as RecoveryPhase, Slot as RecoverySlot};
 use super::events::Placement as NotificationPlacement;
+use super::node_operations::NodeTarget;
 use super::sidebar::{SidebarGesture, SidebarPlacement};
 use super::*;
 use crate::theme::{theme, Theme};
@@ -10,6 +9,7 @@ use cluster_status::Reachability;
 use gpui::{AnyElement, MouseButton, NavigationDirection};
 use gpui_kit::assets::IconName;
 use gpui_kit::base::{Button, SelectableText, Tab, Tabs, Toggle};
+use remuda_core::workspace::agent_recovery::{Phase as RecoveryPhase, Slot as RecoverySlot};
 
 const SIDEBAR_PADDING: gpui::Rems = gpui::rems(0.75);
 
@@ -563,16 +563,18 @@ impl LocalGui {
                         !self.catalog_state.sessions.is_current(),
                     )
                 };
-            let target = self.catalog_state.bind_node(peer.map(|(_, peer)| peer.fingerprint.as_str()));
+            let target = self
+                .catalog_state
+                .bind_node(peer.map(|(_, peer)| peer.fingerprint.as_str()));
             let pending = target
                 .as_ref()
                 .and_then(|target| self.agent_recovery.slots.get(target))
                 .map(Vec::as_slice)
                 .unwrap_or_default();
             let node_matches = name.to_lowercase().contains(&query);
-            let recovery_rows = pending.iter().filter(|slot| {
-                node_matches || slot.name.to_lowercase().contains(&query)
-            });
+            let recovery_rows = pending
+                .iter()
+                .filter(|slot| node_matches || slot.name.to_lowercase().contains(&query));
             let matches = |row: &Session| {
                 !pending.iter().any(|slot| slot.name == row.name)
                     && (node_matches || row.name.to_lowercase().contains(&query))

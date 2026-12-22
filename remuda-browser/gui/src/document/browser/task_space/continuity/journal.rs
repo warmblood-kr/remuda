@@ -31,6 +31,8 @@ impl Decision {
 }
 #[derive(Deserialize, Default)]
 struct Entry {
+    source: Option<String>,
+    revision: Option<String>,
     decision: Option<String>,
     evidence: Option<Evidence>,
     question: Option<String>,
@@ -186,6 +188,17 @@ impl Journal {
         ]
     }
     pub(super) fn preview(&self, verb: &str, args: &[String]) -> Option<String> {
+        if verb == "export" {
+            let decision = self
+                .decisions
+                .as_ref()?
+                .first()
+                .filter(|d| Some(&d.ticket) == args.first())?;
+            return Some(format!(
+                "Share this exact text on Drive? The reason and history stay private.\n{}",
+                decision.result()
+            ));
+        }
         if verb == "adopt" {
             let item = self
                 .entries
@@ -223,6 +236,17 @@ impl Journal {
             }
             "pickup" => (args.get(1)?, args.first()?),
             "invite" => (args.first()?, args.get(1)?),
+            "revise" => {
+                let item = self
+                    .entries
+                    .iter()
+                    .find(|e| Some(&e.entry) == args.get(2))?;
+                let review = item
+                    .review
+                    .as_ref()
+                    .filter(|r| Some(&r.run) == args.get(3))?;
+                return Some(format!("Reviewed text · {}\nFeedback · {}\nInclude the parts the writer needs in your brief. Invite separately.",item.body,review.answer));
+            }
             "follow" => {
                 let item = self
                     .entries
@@ -277,6 +301,13 @@ impl Journal {
                 latest.ticket, latest.entry
             )));
             if open {
+                if task.drafts {
+                    panel = panel.child(control(
+                        op("export", "Save chosen text on Drive", &[]),
+                        vec![latest.ticket.clone()],
+                        cx,
+                    ));
+                }
                 for file in &task.versions {
                     panel = panel.child(
                         div()
@@ -366,6 +397,14 @@ impl Journal {
         }
         let targets = targets(task);
         for item in &self.entries {
+            if let Some(source) = &item.source {
+                panel = panel.child(format!("Excerpt from reply {source}"));
+            }
+            if let Some(parent) = &item.revision {
+                panel = panel.child(format!(
+                    "Revision of review {parent} · only this brief will be shared"
+                ));
+            }
             if let Some(ticket) = &item.decision {
                 panel = panel.child(
                     div()
@@ -456,7 +495,25 @@ impl Journal {
                             ));
                         }
                     }
-                    if open && task.flow && review.role == "reviewer" {
+                    if open && task.flow && review.role == "reviewer" && task.drafts {
+                        panel = panel.child(control(
+                            op(
+                                "revise",
+                                "Prepare revision for writer",
+                                &["Edited brief for the writer · saved privately"],
+                            ),
+                            vec![
+                                format!(
+                                    "Revise this draft: {} — Feedback: {}",
+                                    item.body, review.answer
+                                ),
+                                self.ticket.clone(),
+                                item.entry.clone(),
+                                review.run.clone(),
+                            ],
+                            cx,
+                        ));
+                    } else if open && task.flow && review.role == "reviewer" {
                         panel = panel.child(control(
                             Operation {
                                 label: "Prepare revision for writer",
@@ -487,7 +544,7 @@ impl Journal {
                 if let Some(run) = task.available(&review.role) {
                     if let (Some(approval), Some(previous)) = (&run.approval, &run.previous) {
                         let mut args = vec![run.role.clone(), approval.clone(), previous.clone()];
-                        let action = if item.decision.is_some() {
+                        let action = if item.decision.is_some() || item.revision.is_some() {
                             op("activate", "Start role without sharing", &[])
                         } else {
                             args.insert(1, item.entry.clone());

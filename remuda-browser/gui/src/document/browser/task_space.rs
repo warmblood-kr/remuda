@@ -31,6 +31,44 @@ pub(super) struct Item {
     title: String,
     state: Option<String>,
     progress: Option<String>,
+    answer: Option<Answer>,
+    #[serde(default)]
+    waiting: bool,
+}
+
+#[derive(serde::Deserialize)]
+struct Answer {
+    role: String,
+    message: String,
+    count: usize,
+}
+
+impl Item {
+    fn destination(&self) -> (String, Action) {
+        let id = self.id.clone();
+        let status = self
+            .progress
+            .as_ref()
+            .or(self.state.as_ref())
+            .map_or_else(|| id.clone(), |s| format!("{s} · {id}"));
+        if let Some(a) = &self.answer {
+            let action = Action::Change(
+                id,
+                continuity::op("draft", "Open reply", &[]),
+                vec![a.role.clone(), a.message.clone()],
+            );
+            return (
+                format!(
+                    "{} · {} new {} · {status}",
+                    a.role,
+                    a.count,
+                    if a.count == 1 { "reply" } else { "replies" }
+                ),
+                action,
+            );
+        }
+        (status, Action::Inspect(id))
+    }
 }
 
 #[derive(serde::Deserialize)]
@@ -249,7 +287,9 @@ impl Action {
                     )?;
                     Self::Inspect(id).request()?
                 }
-                Self::Change(_, op, _) if matches!(op.verb, "compose" | "thread") => result,
+                Self::Change(_, op, _) if matches!(op.verb, "compose" | "thread" | "draft") => {
+                    result
+                }
                 Self::Change(id, _, _) | Self::Complete(id) | Self::Reopen(id) => {
                     Self::Inspect(id).request()?
                 }
@@ -319,25 +359,33 @@ impl Drive {
 
     // Never compete with manual navigation or replay the request.
     pub(super) fn watch_task(&mut self, now: std::time::Instant) {
-        let Some(Page::Detail {
-            id,
-            state,
-            continuity,
-            ..
-        }) = &self.tasks
-        else {
-            return;
-        };
-        if state != "open"
-            || self.error.is_some()
+        if self.error.is_some()
             || self.task_editor.is_some()
             || self.pending_action().is_some()
-            || continuity.proposal.is_some()
-            || continuity.conversation.is_some()
-            || !continuity.awaiting_reply()
+            || self.task_title.is_some()
         {
             return;
         }
+        let next = match &self.tasks {
+            Some(Page::Detail {
+                id,
+                state,
+                continuity,
+                ..
+            }) if state == "open"
+                && continuity.proposal.is_none()
+                && continuity.conversation.is_none()
+                && continuity.awaiting_reply() =>
+            {
+                Some(id)
+            }
+            Some(Page::Index {
+                tasks,
+                start_ticket: Some(_),
+                ..
+            }) if tasks.iter().any(|t| t.waiting) => None,
+            _ => return,
+        };
         let due = self.watch_due.get_or_insert(now + Duration::from_secs(5));
         if now < *due {
             return;
@@ -345,7 +393,8 @@ impl Drive {
         // Avoid repeatedly reading the artifact inventory for a long wait.
         self.watch_count = self.watch_count.saturating_add(1);
         *due = now + Duration::from_secs(if self.watch_count <= 12 { 5 } else { 30 });
-        let action = DriveAction::Tasks(Action::Inspect(id.clone()));
+        let action =
+            DriveAction::Tasks(next.map_or(Action::Index, |id| Action::Inspect(id.clone())));
         let worker = &mut self.opens[0];
         self.call = self.call.wrapping_add(1);
         if worker.actions.try_send((self.call, action.clone())).is_ok() {
@@ -614,6 +663,7 @@ impl Browser {
                     if checked_id(&id).is_err() {
                         continue;
                     }
+                    let (status, action) = item.destination();
                     list = list.child(
                         div()
                             .id(("task", i))
@@ -621,17 +671,10 @@ impl Browser {
                             .cursor_pointer()
                             .hover(|el| el.bg(rgb(theme().control_hover)))
                             .child(item.title.clone())
-                            .child(
-                                div().text_xs().text_color(rgb(theme().muted)).child(
-                                    item.progress
-                                        .as_ref()
-                                        .or(item.state.as_ref())
-                                        .map_or_else(|| id.clone(), |s| format!("{s} · {id}")),
-                                ),
-                            )
+                            .child(div().text_xs().text_color(rgb(theme().muted)).child(status))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 if let Some(drive) = &mut this.drive {
-                                    drive.send(DriveAction::Tasks(Action::Inspect(id.clone())));
+                                    drive.send(DriveAction::Tasks(action.clone()));
                                 }
                                 cx.notify();
                             })),
@@ -821,6 +864,31 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(current.cursors(), (Some(key), Some(id)));
+    }
+
+    #[test]
+    fn list_watch_opens_only_the_verified_reply_on_selection() {
+        let (tx, rx) = mpsc::sync_channel(4);
+        let (reply, results) = mpsc::channel();
+        let mut drive =
+            Drive::with_workers(tx.clone(), std::array::from_fn(|_| tx.clone()), results);
+        drive.tasks=Some(serde_json::from_value(serde_json::json!({"tasks":[{"id":"a","title":"work","waiting":true}],"start_ticket":"ticket"})).unwrap());
+        let now = std::time::Instant::now();
+        drive.watch_task(now);
+        drive.watch_task(now + Duration::from_secs(6));
+        let (seq, action) = rx.try_recv().unwrap();
+        assert!(matches!(action, DriveAction::Tasks(Action::Index)));
+        let updated=serde_json::from_value(serde_json::json!({"tasks":[{"id":"a","title":"work","answer":{"role":"author","message":"reply","count":1}}],"start_ticket":"next"})).unwrap();
+        reply.send((seq, Ok(DriveResult::Tasks(updated)))).unwrap();
+        assert!(drive.poll(false).is_some());
+        let Some(Page::Index { tasks, .. }) = &drive.tasks else {
+            panic!()
+        };
+        assert!(
+            matches!(tasks[0].destination().1,Action::Change(id,op,args) if id=="a" && op.verb=="draft" && args==["author","reply"])
+        );
+        drive.watch_task(now + Duration::from_secs(12));
+        assert!(rx.try_recv().is_err());
     }
 
     #[test]
