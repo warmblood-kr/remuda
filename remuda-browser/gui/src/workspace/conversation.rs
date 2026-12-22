@@ -12,9 +12,9 @@ mod presentation;
 mod roster;
 #[cfg(test)]
 mod tests;
-mod timestamp;
 
 use super::{
+    inbox_timestamp as timestamp,
     session_tree::{action_button, action_control},
     LocalGui, Selection,
 };
@@ -1615,7 +1615,7 @@ impl Timeline {
 }
 
 impl LocalGui {
-    fn conversation_node_label(&self, node: &str) -> String {
+    pub(super) fn conversation_node_label(&self, node: &str) -> String {
         let node = node.strip_prefix("cluster:").unwrap_or(node);
         let catalog = &self.catalog_state;
         if catalog.primary_fingerprint.as_deref() == Some(node) {
@@ -1648,6 +1648,7 @@ impl LocalGui {
         let client: Arc<dyn Inbox> = Arc::new(inbox);
         self.schedules.set_client(client.clone());
         self.notifications.set_inbox(client.clone());
+        self.session_inbox.set_client(client.clone());
         self.conversation = WorkspaceConversation::with_client(client);
     }
 
