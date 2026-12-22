@@ -141,7 +141,7 @@ impl Journal {
                 .entries
                 .iter()
                 .find(|e| Some(&e.entry) == args.first())?;
-            return Some(format!("Start one Codex reviewer in a new folder and invite them to this saved text? Replies stay in this task. The folder is not an OS sandbox.\n{}",item.body));
+            return Some(format!("Start a reviewer with the writer’s agent and model in a new folder and invite them to this saved text? Replies stay in this task. The folder is not an OS sandbox.\n{}",item.body));
         }
         let (key, role) = match verb {
             "approve" => {

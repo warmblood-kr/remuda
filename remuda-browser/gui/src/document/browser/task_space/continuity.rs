@@ -824,6 +824,7 @@ impl Continuity {
                     let text = message.text.clone();
                     panel = panel.child(
                         styled_action_button(Button::new(("copy-message", idx)))
+                            .debug_selector(move || format!("task-copy-{idx}"))
                             .child("Copy message")
                             .on_click(cx.listener(move |_, _, _, cx| {
                                 cx.write_to_clipboard(gpui::ClipboardItem::new_string(

@@ -161,9 +161,9 @@ impl Action {
             code: self.command()?,
             name: Some("=remuda mod command".into()),
         };
-        // Launch can wait for the agent readiness check. Only this background
-        // request gets a longer deadline. A missing response never triggers replay.
-        let result = if matches!(self, Self::Begin(..))
+        // Launch can wait for the agent readiness check. Background Task reads and launch
+        // requests get a bounded deadline. A missing response never triggers replay.
+        let result = if matches!(self, Self::Begin(..) | Self::Inspect(_) | Self::Index)
             || matches!(self,Self::Change(_,op,_) if matches!(op.verb,"start"|"resume"|"pickup"|"activate"|"deliver"|"reviewer"))
         {
             remuda_client_core::local::request_with_timeout(
@@ -239,7 +239,7 @@ impl Action {
                 Self::Begin(ticket, ..) => {
                     let id = checked_id(result.trim())?.to_owned();
                     let inspect = Self::Inspect(id.clone());
-                    let deadline = std::time::Instant::now() + Duration::from_secs(6);
+                    let deadline = std::time::Instant::now() + Duration::from_secs(42);
                     loop {
                         let body = inspect.request()?;
                         let Ok(Page::Detail {
@@ -264,7 +264,7 @@ impl Action {
                         if std::time::Instant::now() >= deadline {
                             break body;
                         }
-                        std::thread::sleep(Duration::from_millis(350));
+                        std::thread::sleep(Duration::from_millis(850));
                     }
                 }
                 Self::Create(_) => {
@@ -388,6 +388,12 @@ impl Browser {
             } => {
                 if let Some(input) = &drive.task_title {
                     let input = input.clone();
+                    if matches!(
+                        drive.pending_action(),
+                        Some(DriveAction::Tasks(Action::Begin(..)))
+                    ) {
+                        list = list.child("Starting your task… Waiting for agent registration.");
+                    }
                     list = list.child(
                         div()
                             .flex_none()
@@ -802,12 +808,19 @@ mod tests {
         check_task_editor(cx, "task-record-1");
     }
 
+    #[gpui::test]
+    fn copy_writer_reply_keeps_the_whole_draft(cx: &mut gpui::TestAppContext) {
+        check_task_editor(cx, "task-copy-0");
+    }
+
     fn check_task_editor(cx: &mut gpui::TestAppContext, editor: &'static str) {
         cx.update(crate::widgets::init_kit);
         let (actions, commands) = mpsc::sync_channel(1);
         let (reply, results) = mpsc::channel();
         let id = "01ARZ3NDEKTSV4RRFFQ69G5FAW";
-        let data = if editor == "task-record-1" {
+        let data = if editor == "task-copy-0" {
+            r#"{"team":{"roles":[]},"bindings":[{"role":"assistant","member":"writer","summary":"","conversation":{"text":"금요일\n2 PM workshop","original":false}}]}"#
+        } else if editor == "task-record-1" {
             r#"{"team":{"roles":[]},"journal":{"ticket":"01ARZ3NDEKTSV4RRFFQ69G5FAX","entries":[]}}"#
         } else {
             r#"{"team":{"roles":[]}}"#
@@ -845,6 +858,18 @@ mod tests {
             browser.select_drive(window, cx);
             browser
         });
+        if editor == "task-copy-0" {
+            let point = cx.debug_bounds(editor).unwrap().center();
+            cx.simulate_click(point, gpui::Modifiers::none());
+            cx.update(|_, app| {
+                assert_eq!(
+                    app.read_from_clipboard().and_then(|i| i.text()).as_deref(),
+                    Some("금요일\n2 PM workshop")
+                )
+            });
+            assert!(commands.try_recv().is_err());
+            return;
+        }
         assert!(cx.debug_bounds("task-seat-2").is_none());
         if editor == "task-seat-2" {
             for expanded in [true, false, true] {
