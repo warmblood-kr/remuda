@@ -2820,11 +2820,39 @@ mod tests {
                 b"draft\r"
             );
         });
+        view.update_in(cx, |gui, _, cx| {
+            gui.platform = WorkspacePlatform::touch(|window| gpui::Bounds {
+                origin: gpui::point(px(0.), px(0.)),
+                size: window.viewport_size(),
+            });
+            cx.notify();
+        });
+        cx.simulate_resize(gpui::size(px(384.), px(700.)));
+        view.update_in(cx, |gui, window, cx| gui.set_sidebar_open(true, window, cx));
+        cx.background_executor.advance_clock(Duration::from_millis(250));
+        let target = cx.debug_bounds("session-1").unwrap();
+        cx.simulate_event(gpui::MouseDownEvent {
+            button: gpui::MouseButton::Right,
+            position: gpui::point(target.right() - px(16.), target.center().y),
+            modifiers: gpui::Modifiers::none(),
+            click_count: 1,
+            first_mouse: false,
+        });
+        let item = cx.debug_bounds("session-menu-open-inbox").unwrap();
+        let over_row = gpui::point(item.center().x, item.top() + px(4.));
+        assert!(item.contains(&over_row) && target.contains(&over_row));
+        cx.simulate_click(over_row, gpui::Modifiers::none());
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("session-inbox").is_some());
+        assert!(view.read_with(cx, |gui, _| gui.selection.as_ref().unwrap().name == "working"));
+
         let commands = commands.lock().unwrap();
         assert!(matches!(commands.as_slice(), [
             InboxOp::SessionInbox { session, instance_id, before_seq: None },
             InboxOp::SessionInbox { session: next, instance_id: pinned, before_seq: Some(14) },
-        ] if session == "recipient" && next == session && instance_id == pinned));
+            InboxOp::SessionInbox { session: touch, instance_id: touched, before_seq: None },
+        ] if session == "recipient" && next == session && instance_id == pinned
+             && touch == session && instance_id == touched));
     }
 
     #[gpui::test]
