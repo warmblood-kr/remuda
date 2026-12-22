@@ -477,6 +477,12 @@ impl Drive {
                     continue;
                 }
                 match result {
+                    Ok(DriveResult::Tasks(page @ task_space::Page::Index { .. }))
+                        if matches!(&self.tasks, Some(task_space::Page::Index { .. }))
+                            && self.task_title.is_none() =>
+                    {
+                        self.tasks = Some(page)
+                    }
                     Ok(DriveResult::Tasks(page)) if matches!((&self.tasks,&page),(Some(task_space::Page::Detail{id:a,..}),task_space::Page::Detail{id:b,..}) if a==b) => {
                         self.tasks = Some(page)
                     }
