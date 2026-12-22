@@ -500,6 +500,12 @@ impl Editor {
 }
 
 impl Continuity {
+    fn solo(&self) -> bool {
+        self.team.as_ref().is_some_and(|team| team.roles.is_empty())
+            && self.bindings.iter().all(|b| b.role == "assistant")
+            && self.executions.iter().all(|e| e.role == "assistant")
+    }
+
     fn can_prepare_folder(&self, role: &str) -> bool {
         self.role_folders
             && self.executions.iter().filter(|e| e.role == role).all(|e| {
@@ -649,18 +655,34 @@ impl Continuity {
                 }
             }
         }
-        if open
-            && self.executions.is_empty()
-            && self.bindings.is_empty()
-            && self.team.as_ref().is_some_and(|t| t.roles.is_empty())
-        {
+        let solo = self.solo();
+        if open && solo && self.executions.is_empty() && self.bindings.is_empty() {
             panel = panel.child(control(
                 START,
                 vec![String::new(), "codex".into(), title.into()],
                 cx,
             ));
         }
-        if let Some(team) = &self.team {
+        let expanded = drive.team_options_for.as_deref() == Some(id);
+        if solo && open {
+            let task = id.to_owned();
+            let label = if expanded {
+                "Hide team options"
+            } else {
+                "Team options"
+            };
+            panel = panel.child(
+                action_button("task-team-options", label)
+                    .disabled(drive.directory_pending())
+                    .on_click(cx.listener(move |browser, _, _, cx| {
+                        if let Some(drive) = &mut browser.drive {
+                            drive.team_options_for = (!expanded).then(|| task.clone());
+                        }
+                        cx.notify();
+                    })),
+            );
+        }
+        if let Some(team) = self.team.as_ref().filter(|_| !solo || expanded) {
             if open {
                 let defaults = vec![
                     String::new(),
@@ -866,4 +888,16 @@ fn ordinary_folders_require_capability_and_preserve_git_workspaces() {
     assert!(!state.can_prepare_folder("dev"));
     assert!(!state.can_prepare_folder("lead"));
     assert!(state.can_prepare_folder("review"));
+}
+
+#[test]
+fn team_with_roles_stays_visible_before_any_agent_starts() {
+    let task: Continuity = serde_json::from_str(
+        r#"{"team":{"roles":[{
+        "role":"reviewer","kind":"codex","model":"default",
+        "report":"-","peers":"-","prompt":"Review"
+    }]}}"#,
+    )
+    .unwrap();
+    assert!(!task.solo());
 }
