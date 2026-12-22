@@ -13,6 +13,7 @@ import android.view.Surface;
 import android.view.SurfaceHolder;
 import android.view.SurfaceView;
 import android.widget.Button;
+import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import java.io.IOException;
@@ -26,6 +27,7 @@ public final class InvitationScannerActivity extends Activity implements Surface
     private final InvitationQr decoderInput = new InvitationQr();
     private Handler decoder;
     private SurfaceView preview;
+    private InvitationScanGuide guide;
     private TextView status;
     private Camera camera;
     private boolean resumed;
@@ -45,12 +47,16 @@ public final class InvitationScannerActivity extends Activity implements Surface
         status.setTextSize(17);
         int padding = Math.round(16 * getResources().getDisplayMetrics().density);
         status.setPadding(padding, padding, padding, padding);
-        status.setText("Point the camera at a Remuda invitation QR code.");
+        status.setText("Fit the Remuda invitation QR code inside the square.");
         layout.addView(status);
 
+        FrameLayout finder = new FrameLayout(this);
         preview = new SurfaceView(this);
         preview.getHolder().addCallback(this);
-        layout.addView(preview, new LinearLayout.LayoutParams(-1, 0, 1));
+        finder.addView(preview, new FrameLayout.LayoutParams(-1, -1));
+        guide = new InvitationScanGuide(this);
+        finder.addView(guide, new FrameLayout.LayoutParams(-1, -1));
+        layout.addView(finder, new LinearLayout.LayoutParams(-1, 0, 1));
 
         Button close = new Button(this);
         close.setText("Cancel");
@@ -121,6 +127,7 @@ public final class InvitationScannerActivity extends Activity implements Surface
             camera.setPreviewDisplay(preview.getHolder());
             Camera.Size frame = camera.getParameters().getPreviewSize();
             camera.startPreview();
+            guide.setVisibility(InvitationScanGuide.VISIBLE);
             requestFrame(camera, frame.width, frame.height);
         } catch (IOException | RuntimeException unavailable) {
             stopCamera();
@@ -160,6 +167,7 @@ public final class InvitationScannerActivity extends Activity implements Surface
     private void stopCamera() {
         Camera active = camera;
         camera = null;
+        guide.setVisibility(InvitationScanGuide.INVISIBLE);
         if (active != null) {
             active.setPreviewCallback(null);
             active.release();

@@ -3,11 +3,20 @@
 
 typedef bool (*RemudaQRResult)(const char *);
 
+static void addGuideCorner(UIBezierPath *path, CGFloat x, CGFloat y, CGFloat dx, CGFloat dy) {
+    [path moveToPoint:CGPointMake(x, y + dy)];
+    [path addLineToPoint:CGPointMake(x, y)];
+    [path addLineToPoint:CGPointMake(x + dx, y)];
+}
+
 @interface RemudaInvitationScanner : UIViewController <AVCaptureMetadataOutputObjectsDelegate>
 @property(nonatomic) RemudaQRResult scanned;
 @property(nonatomic, strong) AVCaptureSession *session;
 @property(nonatomic, strong) AVCaptureVideoPreviewLayer *preview;
+@property(nonatomic, strong) CAShapeLayer *guide;
+@property(nonatomic, strong) CAShapeLayer *guideCorners;
 @property(nonatomic, strong) UILabel *status;
+@property(nonatomic, strong) UIButton *cancel;
 @property(nonatomic, strong) dispatch_queue_t cameraQueue;
 @property(nonatomic) bool accepted;
 @end
@@ -22,8 +31,21 @@ typedef bool (*RemudaQRResult)(const char *);
     self.preview.videoGravity = AVLayerVideoGravityResizeAspectFill;
     [self.view.layer addSublayer:self.preview];
 
+    self.guide = [CAShapeLayer layer];
+    self.guide.fillRule = kCAFillRuleEvenOdd;
+    self.guide.fillColor = [UIColor.blackColor colorWithAlphaComponent:0.6].CGColor;
+    self.guide.hidden = YES;
+    self.guideCorners = [CAShapeLayer layer];
+    self.guideCorners.fillColor = nil;
+    self.guideCorners.strokeColor = UIColor.whiteColor.CGColor;
+    self.guideCorners.lineWidth = 3;
+    self.guideCorners.lineJoin = kCALineJoinRound;
+    self.guideCorners.lineCap = kCALineCapRound;
+    [self.guide addSublayer:self.guideCorners];
+    [self.view.layer addSublayer:self.guide];
+
     self.status = [[UILabel alloc] init];
-    self.status.text = @"Point the camera at a Remuda invitation QR code.";
+    self.status.text = @"Fit the Remuda invitation QR code inside the square.";
     self.status.textColor = UIColor.whiteColor;
     self.status.backgroundColor = [UIColor.blackColor colorWithAlphaComponent:0.75];
     self.status.font = [UIFont preferredFontForTextStyle:UIFontTextStyleBody];
@@ -39,6 +61,7 @@ typedef bool (*RemudaQRResult)(const char *);
     cancel.translatesAutoresizingMaskIntoConstraints = NO;
     [cancel addTarget:self action:@selector(cancelScan) forControlEvents:UIControlEventTouchUpInside];
     [self.view addSubview:cancel];
+    self.cancel = cancel;
     UILayoutGuide *safe = self.view.safeAreaLayoutGuide;
     [NSLayoutConstraint activateConstraints:@[
         [self.status.topAnchor constraintEqualToAnchor:safe.topAnchor constant:16],
@@ -49,12 +72,39 @@ typedef bool (*RemudaQRResult)(const char *);
     ]];
 }
 
+- (void)layoutGuide {
+    CGRect area = self.view.safeAreaLayoutGuide.layoutFrame;
+    CGFloat top = CGRectGetMaxY(self.status.frame) + 16;
+    CGFloat bottom = CGRectGetMinY(self.cancel.frame) - 16;
+    CGFloat side = MIN(320, 0.72 * MIN(CGRectGetWidth(area), MAX(0, bottom - top)));
+    CGRect square = CGRectMake(CGRectGetMidX(area) - side / 2,
+                               (top + bottom - side) / 2, side, side);
+    UIBezierPath *dim = [UIBezierPath bezierPathWithRect:self.view.bounds];
+    [dim appendPath:[UIBezierPath bezierPathWithRect:square]];
+
+    CGFloat arm = MIN(side / 5, 24);
+    UIBezierPath *corners = [UIBezierPath bezierPath];
+    addGuideCorner(corners, CGRectGetMinX(square), CGRectGetMinY(square), arm, arm);
+    addGuideCorner(corners, CGRectGetMaxX(square), CGRectGetMinY(square), -arm, arm);
+    addGuideCorner(corners, CGRectGetMinX(square), CGRectGetMaxY(square), arm, -arm);
+    addGuideCorner(corners, CGRectGetMaxX(square), CGRectGetMaxY(square), -arm, -arm);
+
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    self.guide.frame = self.view.bounds;
+    self.guide.path = dim.CGPath;
+    self.guideCorners.frame = self.guide.bounds;
+    self.guideCorners.path = corners.CGPath;
+    [CATransaction commit];
+}
+
 // Keep the capture preview aligned on iOS 15 and later.
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
 - (void)viewDidLayoutSubviews {
     [super viewDidLayoutSubviews];
     self.preview.frame = self.view.bounds;
+    [self layoutGuide];
     AVCaptureConnection *connection = self.preview.connection;
     if (!connection.isVideoOrientationSupported) return;
     switch (self.view.window.windowScene.interfaceOrientation) {
@@ -90,6 +140,7 @@ typedef bool (*RemudaQRResult)(const char *);
 
 - (void)viewWillDisappear:(BOOL)animated {
     [super viewWillDisappear:animated];
+    self.guide.hidden = YES;
     dispatch_async(self.cameraQueue, ^{
         [self.session stopRunning];
     });
@@ -128,7 +179,13 @@ typedef bool (*RemudaQRResult)(const char *);
             [session commitConfiguration];
         }
         [session startRunning];
-        dispatch_async(dispatch_get_main_queue(), ^{ [self.view setNeedsLayout]; });
+        BOOL running = session.isRunning;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (!self.isBeingDismissed && self.view.window != nil) {
+                self.guide.hidden = !running;
+                [self.view setNeedsLayout];
+            }
+        });
     });
 }
 
