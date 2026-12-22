@@ -249,6 +249,7 @@ impl Action {
                     )?;
                     Self::Inspect(id).request()?
                 }
+                Self::Change(_, op, _) if matches!(op.verb, "compose" | "thread") => result,
                 Self::Change(id, _, _) | Self::Complete(id) | Self::Reopen(id) => {
                     Self::Inspect(id).request()?
                 }
@@ -331,6 +332,8 @@ impl Drive {
             || self.error.is_some()
             || self.task_editor.is_some()
             || self.pending_action().is_some()
+            || continuity.proposal.is_some()
+            || continuity.conversation.is_some()
             || !continuity.awaiting_reply()
         {
             return;
@@ -712,7 +715,13 @@ impl Browser {
                     if path.split('/').any(|s| matches!(s, "" | "." | "..")) {
                         return None;
                     }
-                    Some((uri, format!("Reviewed copy · {path}")))
+                    let label = continuity
+                        .result
+                        .as_ref()
+                        .filter(|r| r.copy == *uri)
+                        .map(|r| format!("Chosen file · v{} · decision {}", r.version, r.decision))
+                        .unwrap_or_else(|| "Reviewed copy".to_owned());
+                    Some((uri, format!("{label} · {path}")))
                 });
                 let current = files.iter().rev().filter_map(|uri| {
                     Some((

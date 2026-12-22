@@ -11,6 +11,7 @@ impl Continuity {
             r.role == role
                 && r.status.as_deref() == Some("inactive")
                 && r.attempt.is_none()
+                && r.recovery.is_none()
                 && !r.workspace.archived
                 && r.approval.is_some()
                 && r.previous.is_some()
@@ -69,12 +70,15 @@ impl Continuity {
                 let reason = match state {
                     Some(e) if e.instance.is_some() => "Already running",
                     Some(e) if e.workspace.archived => "Restore folder first",
-                    Some(_) => "Check execution first",
+                    Some(e) => e.recovery.as_deref().unwrap_or("Check execution first"),
                     None => "Choose a folder first",
                 };
                 panel = panel.child(format!("{} · {reason}", seat.role));
                 continue;
             };
+            if run.is_some_and(|r| r.changed) {
+                panel = panel.child("Next launch settings differ from the previous run.");
+            }
             let role = seat.role.clone();
             let active = selected.contains(&role);
             let label = format!(

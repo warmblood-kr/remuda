@@ -16,11 +16,17 @@ pub(crate) struct Continuity {
     pub(super) outcomes: Vec<String>,
     journal: Option<Journal>,
     warnings: Vec<String>,
+    versions: Vec<Artifact>,
+    pub(super) result: Option<Outcome>,
     pub(super) copies: Vec<String>,
     bindings: Vec<Binding>,
     team: Option<Team>,
     executions: Vec<Execution>,
     patterns: Vec<String>,
+    methods: Option<Vec<Method>>,
+    pub(super) proposal: Option<Proposal>,
+    threads: bool,
+    pub(super) conversation: Option<Thread>,
     guides: Vec<String>,
 }
 #[derive(Deserialize)]
@@ -31,8 +37,31 @@ pub(super) struct Delivery {
     pub(super) failed: bool,
 }
 pub(super) const DELIVER: Operation = op("deliver", "Deliver saved request", &[]);
+#[derive(Deserialize)]
+struct Method {
+    id: String,
+    label: String,
+}
+#[derive(Deserialize)]
+pub(super) struct Proposal {
+    team: Team,
+    token: String,
+}
+#[derive(Deserialize)]
+struct Artifact {
+    path: String,
+    version: String,
+    sha: String,
+}
+#[derive(Deserialize)]
+pub(super) struct Outcome {
+    pub(super) decision: String,
+    pub(super) copy: String,
+    pub(super) version: String,
+}
 mod journal;
 pub(super) mod restore;
+mod review;
 use journal::Journal;
 #[derive(Deserialize)]
 struct Binding {
@@ -42,7 +71,14 @@ struct Binding {
     conversation: Option<Conversation>,
 }
 #[derive(Deserialize)]
+pub(super) struct Thread {
+    role: String,
+    messages: Vec<Conversation>,
+    older: Option<String>,
+}
+#[derive(Deserialize)]
 struct Conversation {
+    sender: Option<String>,
     source: Option<String>,
     #[serde(default)]
     truncated: bool,
@@ -80,6 +116,10 @@ struct Seat {
 }
 #[derive(Deserialize)]
 struct Execution {
+    recovery: Option<String>,
+    launched_by: Option<String>,
+    #[serde(default)]
+    changed: bool,
     previous: Option<String>,
     run: Option<String>,
     role: String,
@@ -170,6 +210,11 @@ const LINK: Operation = op(
     "link",
     "Link assignment",
     &["Role", "Original assignment message ID"],
+);
+const CHOOSE: Operation = op(
+    "choose",
+    "Choose this Inbox reply",
+    &["Why this version? (optional)"],
 );
 const APPLY: Operation = op(
     "apply",
@@ -401,6 +446,7 @@ impl Editor {
                     .bindings
                     .iter()
                     .filter_map(|b| b.conversation.as_ref())
+                    .chain(continuity.conversation.iter().flat_map(|t| &t.messages))
                     .find(|m| m.source.as_ref() == self.args.get(3))
                 {
                     panel = panel
@@ -413,6 +459,9 @@ impl Editor {
                     panel = panel.child(preview);
                 }
             }
+        }
+        if operation.verb == "finish" {
+            panel=panel.child(format!("Keep this version with the chosen result on this computer? All task files will be archived on Drive. Sessions stay open.\n{} · v{}\n{}",args[1],args[2],args[3]));
         }
         if operation.verb == "configure" {
             panel=panel.child(self.args[2].clone()).child("Changes future launches on this task only. Running roles keep their current instructions.");
@@ -438,7 +487,10 @@ impl Editor {
         }
         if !choosing
             && operation.fields.is_empty()
-            && !matches!(operation.verb, "invite" | "approve" | "configure")
+            && !matches!(
+                operation.verb,
+                "invite" | "approve" | "configure" | "finish"
+            )
         {
             panel = panel.child(format!("Confirm {} for {}?", operation.label, self.args[0]));
         }
@@ -527,7 +579,7 @@ impl Editor {
                     panel = panel.child(edges);
                 }
             }
-            if operation.verb == "apply" {
+            if matches!(operation.verb, "apply" | "compose") {
                 if let Some(Page::Detail { continuity, .. }) = &drive.tasks {
                     let keys = if index == 0 {
                         &continuity.patterns
@@ -535,11 +587,20 @@ impl Editor {
                         &continuity.guides
                     };
                     let mut choices = div().flex().flex_wrap().gap_1();
-                    for (i, key) in keys.iter().enumerate() {
+                    let mut options: Vec<_> = keys.iter().map(|k| (k.clone(), k.clone())).collect();
+                    if index == 0 {
+                        options.extend(
+                            continuity.methods.iter().flatten().map(|m| {
+                                (format!("Local · {}", m.label), format!("local:{}", m.id))
+                            }),
+                        );
+                    } else {
+                        options.push(("No product guide".into(), "-".into()));
+                    }
+                    for (i, (key, value)) in options.into_iter().enumerate() {
                         let input = input.clone();
-                        let value = key.clone();
                         choices = choices.child(
-                            styled_action_button(Button::new(("version", index * 20 + i)))
+                            styled_action_button(Button::new(("version", index * 100 + i)))
                                 .child(key.clone())
                                 .on_click(cx.listener(move |_, _, window, cx| {
                                     input
@@ -698,6 +759,14 @@ impl Continuity {
         };
         if let Some(editor) = drive.task_editor.as_ref().filter(|e| e.id == id) {
             return panel.child(editor.render(drive, cx)).into_any_element();
+        }
+        if let Some(thread) = &self.conversation {
+            return thread
+                .render(panel, open, self.journal.as_ref(), &mut control, cx)
+                .into_any_element();
+        }
+        if let Some(proposal) = &self.proposal {
+            return proposal.render(panel, &mut control, cx).into_any_element();
         }
         if self.local_title {
             panel = panel.child(control(
@@ -960,21 +1029,35 @@ impl Continuity {
                     .gap_1()
                     .child(control(PATTERN, vec![], cx))
                     .child(control(GUIDE, vec![], cx));
-                if !self.patterns.is_empty() && (!self.guides.is_empty() || self.journal.is_some())
-                {
-                    actions = actions.child(control(
-                        APPLY,
-                        vec![
-                            self.patterns[0].clone(),
-                            self.guides.first().cloned().unwrap_or_else(|| "-".into()),
-                        ],
-                        cx,
-                    ));
+                let local = self
+                    .methods
+                    .iter()
+                    .flatten()
+                    .next()
+                    .map(|m| format!("local:{}", m.id));
+                if let Some(pattern) = self.patterns.first().cloned().or(local) {
+                    let action = if self.methods.is_some() {
+                        Operation {
+                            verb: "compose",
+                            label: "Preview team and product…",
+                            ..APPLY
+                        }
+                    } else {
+                        APPLY
+                    };
+                    actions = actions.child(control(action, vec![pattern, "-".into()], cx));
                 }
                 panel = panel.child(actions);
             }
         }
         for (idx, binding) in self.bindings.iter().enumerate() {
+            if self.threads {
+                panel = panel.child(control(
+                    op("thread", "Assignment history", &[]),
+                    vec![binding.role.clone()],
+                    cx,
+                ));
+            }
             if let Some(message) = &binding.conversation {
                 panel = panel
                     .child(if message.original {
@@ -1012,11 +1095,7 @@ impl Continuity {
                 if let Some(journal) = self.journal.as_ref().filter(|_| open) {
                     if let Some(source) = &message.source {
                         panel = panel.child(control(
-                            op(
-                                "choose",
-                                "Choose this Inbox reply",
-                                &["Why this version? (optional)"],
-                            ),
+                            CHOOSE,
                             journal.mail_choice(&binding.role, source),
                             cx,
                         ));
@@ -1046,6 +1125,16 @@ impl Continuity {
                 .child(format!("{} · {} / {}", run.role, w.kind, w.model))
                 .child(w.dir.clone())
                 .child(format!("{} · {}", w.branch, w.head));
+            if let Some(parent) = &run.launched_by {
+                row = row.child(format!("Supervisor at launch · {parent}"));
+            }
+            if run.changed {
+                row = row
+                    .child("Launch settings changed since the last run. Review before restarting.");
+            }
+            if let Some(reason) = &run.recovery {
+                row = row.child(reason.clone());
+            }
             if let Some(alias) = &run.last {
                 row = row.child(format!(
                     "{} · {}",
@@ -1069,7 +1158,10 @@ impl Continuity {
                     .child(control(RECONCILE,vec![run.role.clone(),attempt.clone()],cx));
             } else if open && w.archived {
                 row = row.child(control(RESTORE, args, cx));
-            } else if let (true, Some(approval)) = (open, &run.approval) {
+            } else if let (true, Some(approval)) = (
+                open && run.recovery.is_none() && run.instance.is_none(),
+                &run.approval,
+            ) {
                 row = row.child(control(
                     RESUME,
                     vec![run.role.clone(), approval.clone()],

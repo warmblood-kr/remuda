@@ -277,6 +277,26 @@ impl Journal {
                 latest.ticket, latest.entry
             )));
             if open {
+                for file in &task.versions {
+                    panel = panel.child(
+                        div()
+                            .child(format!(
+                                "{} · v{}",
+                                file.path.split('/').skip(3).collect::<Vec<_>>().join("/"),
+                                file.version
+                            ))
+                            .child(control(
+                                op("finish", "Complete with this file", &[]),
+                                vec![
+                                    latest.ticket.clone(),
+                                    file.path.clone(),
+                                    file.version.clone(),
+                                    file.sha.clone(),
+                                ],
+                                cx,
+                            )),
+                    );
+                }
                 if task.library.is_some() {
                     panel = panel.child(control(
                         op(
