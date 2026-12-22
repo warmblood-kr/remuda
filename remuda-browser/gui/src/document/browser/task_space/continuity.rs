@@ -16,6 +16,8 @@ pub(crate) struct Continuity {
 }
 #[derive(Deserialize)]
 struct Journal {
+    #[serde(default)]
+    pending: usize,
     ticket: String,
     entries: Vec<Entry>,
 }
@@ -223,15 +225,25 @@ fn edge_choice(multiple: bool, current: &str, name: &str) -> String {
 impl Team {
     fn hierarchy(&self) -> Vec<(usize, &Seat)> {
         let mut result = Vec::new();
-        let mut stack = vec![("-", 0)];
-        while let Some((parent, depth)) = stack.pop() {
-            for seat in self.roles.iter().filter(|s| s.report == parent) {
-                if result.len() >= self.roles.len() {
-                    return self.roles.iter().map(|s| (0, s)).collect();
-                }
-                result.push((depth, seat));
-                stack.push((&seat.role, depth + 1));
+        let mut stack: Vec<_> = self
+            .roles
+            .iter()
+            .rev()
+            .filter(|s| s.report == "-")
+            .map(|s| (0, s))
+            .collect();
+        while let Some((depth, seat)) = stack.pop() {
+            if result.len() >= self.roles.len() {
+                break;
             }
+            result.push((depth, seat));
+            stack.extend(
+                self.roles
+                    .iter()
+                    .rev()
+                    .filter(|s| s.report == seat.role)
+                    .map(|s| (depth + 1, s)),
+            );
         }
         if result.len() != self.roles.len() {
             return self.roles.iter().map(|s| (0, s)).collect();
@@ -513,6 +525,20 @@ impl Continuity {
             return panel.child(editor.render(drive, cx)).into_any_element();
         }
         if let Some(journal) = &self.journal {
+            let running = self
+                .executions
+                .iter()
+                .filter(|e| e.instance.is_some())
+                .count();
+            panel = panel.child(format!("{} unanswered · {running} active", journal.pending));
+            if open && (running > 0 || journal.pending > 0) {
+                panel = panel.child(
+                    "Completion pauses reviews. Review each session separately before closing it.",
+                );
+            }
+            if !open {
+                panel = panel.child("Reopening keeps your notes and does not start agents.");
+            }
             if open {
                 panel = panel.child(control(
                     RECORD,
