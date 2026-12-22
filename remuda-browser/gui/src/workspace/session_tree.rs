@@ -1412,6 +1412,7 @@ impl Render for LocalGui {
             .track_focus(&focus)
             .on_key_down(cx.listener(Self::tree_key));
         let docs = self.documents.clone();
+        let task_tab = docs.as_ref().and_then(|d| d.read(cx).task_tab());
         let drive_status = docs
             .as_ref()
             .and_then(|docs| docs.read(cx).drive_status(window, self.platform));
@@ -1754,23 +1755,30 @@ impl Render for LocalGui {
                                         })),
                                 )
                             })
-                            .when(docs.is_some(), |tabs| {
-                                tabs.child(
-                                    tab("local-drive-tab", "Drive", self.drive_selected, IconName::Database, theme()).on_click(
-                                        cx.listener(|this, _, window, cx| {
+                            .map(|mut tabs| {
+                                for (tasks,id,label,icon) in [
+                                    (true,"local-tasks-tab","Tasks",IconName::FileText),
+                                    (false,"local-drive-tab","Drive",IconName::Database),
+                                ] {
+                                    if docs.is_none() || (tasks && task_tab.is_none()) { continue; }
+                                    let selected = self.drive_selected && task_tab.unwrap_or(false)==tasks;
+                                    tabs=tabs.child(tab(id,label,selected,icon,theme()).on_click(
+                                        cx.listener(move |this, _, window, cx| {
                                             this.drive_selected = true;
                                             this.select_sessions_surface();
                                             this.close_sidebar_overlay(window, cx);
                                             if let Some(docs) = &this.documents {
                                                 docs.update(cx, |docs, cx| {
                                                     docs.select_terminal(cx);
+                                                    docs.select_task_surface(tasks);
                                                     docs.select_drive(window, cx);
                                                 });
                                             }
                                             cx.notify();
                                         }),
-                                    ),
-                                )
+                                    ));
+                                }
+                                tabs
                             }),
                     )
                 })

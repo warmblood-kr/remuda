@@ -177,6 +177,32 @@ impl Action {
 }
 
 impl Browser {
+    pub(crate) fn task_tab(&self) -> Option<bool> {
+        self.access
+            .local_tasks()
+            .then(|| self.drive.as_ref().is_some_and(|d| d.tasks.is_some()))
+    }
+
+    pub(crate) fn select_task_surface(&mut self, tasks: bool) {
+        if !self.access.local_tasks() {
+            return;
+        }
+        let Some(drive) = &mut self.drive else { return };
+        if drive.directory_pending() {
+            return;
+        }
+        if tasks {
+            if drive.tasks.is_none() {
+                drive.tasks = drive.parked_tasks.take();
+                if drive.tasks.is_none() {
+                    drive.send(DriveAction::Tasks(Action::Index));
+                }
+            }
+        } else if drive.tasks.is_some() {
+            drive.parked_tasks = drive.tasks.take();
+        }
+    }
+
     pub(crate) fn task_target(&self) -> Option<&(String, String, std::time::Instant)> {
         self.drive.as_ref()?.task_target.as_ref()
     }
@@ -225,7 +251,7 @@ impl Browser {
                     .disabled(drive.directory_pending())
                     .on_click(cx.listener(|this, _, _, cx| {
                         if let Some(drive) = &mut this.drive {
-                            drive.tasks = None;
+                            drive.parked_tasks = drive.tasks.take();
                             drive.error = None;
                             drive.refresh();
                         }
@@ -312,18 +338,29 @@ impl Browser {
                 roles,
                 continuity,
             } => {
-                bar = bar.child(match state.as_str() {
-                    "completed" => {
-                        self.task_button("task-reopen", "Reopen", Action::Reopen(id.clone()), cx)
-                    }
-                    "open" => self.task_button(
-                        "task-complete",
-                        "Complete",
-                        Action::Complete(id.clone()),
+                bar = bar
+                    .flex_wrap()
+                    .child(self.task_button(
+                        "task-refresh",
+                        "Refresh",
+                        Action::Inspect(id.clone()),
                         cx,
-                    ),
-                    _ => return div().child("Unknown task state").into_any_element(),
-                });
+                    ))
+                    .child(match state.as_str() {
+                        "completed" => self.task_button(
+                            "task-reopen",
+                            "Reopen",
+                            Action::Reopen(id.clone()),
+                            cx,
+                        ),
+                        "open" => self.task_button(
+                            "task-complete",
+                            "Complete",
+                            Action::Complete(id.clone()),
+                            cx,
+                        ),
+                        _ => return div().child("Unknown task state").into_any_element(),
+                    });
                 list = list
                     .child(div().child(title.clone()))
                     .child(
@@ -431,18 +468,28 @@ mod tests {
         check_task_editor(cx, "task-start-1");
     }
 
+    #[gpui::test]
+    fn cancel_private_note_without_launch(cx: &mut gpui::TestAppContext) {
+        check_task_editor(cx, "task-record-1");
+    }
+
     fn check_task_editor(cx: &mut gpui::TestAppContext, editor: &'static str) {
         cx.update(crate::widgets::init_kit);
         let (actions, commands) = mpsc::sync_channel(1);
         let (reply, results) = mpsc::channel();
         let id = "01ARZ3NDEKTSV4RRFFQ69G5FAW";
+        let data = if editor == "task-record-1" {
+            r#"{"team":{"roles":[]},"journal":{"ticket":"01ARZ3NDEKTSV4RRFFQ69G5FAX","entries":[]}}"#
+        } else {
+            r#"{"team":{"roles":[]}}"#
+        };
         let detail = |state: &str| Page::Detail {
             id: id.into(),
             title: "First install".into(),
             state: state.into(),
             files: vec![],
             roles: vec![],
-            continuity: serde_json::from_str(r#"{"team":{"roles":[]}}"#).unwrap(),
+            continuity: serde_json::from_str(data).unwrap(),
         };
         let (view, cx) = cx.add_window_view(|window, cx| {
             let mut browser = Browser::local(None, cx.focus_handle(), cx);
@@ -462,6 +509,10 @@ mod tests {
             );
             drive.tasks = Some(detail("open"));
             browser.drive = Some(drive);
+            browser.select_task_surface(false);
+            assert!(browser.drive.as_ref().unwrap().tasks.is_none());
+            browser.select_task_surface(true);
+            assert!(matches!(&browser.drive.as_ref().unwrap().tasks,Some(Page::Detail{id:current,..}) if current==id));
             browser.select_drive(window, cx);
             browser
         });

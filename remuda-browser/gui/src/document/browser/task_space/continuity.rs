@@ -5,6 +5,7 @@ use serde::Deserialize;
 #[derive(Default, Deserialize)]
 #[serde(default)]
 pub(crate) struct Continuity {
+    journal: Option<Journal>,
     warnings: Vec<String>,
     pub(super) copies: Vec<String>,
     bindings: Vec<Binding>,
@@ -12,6 +13,47 @@ pub(crate) struct Continuity {
     executions: Vec<Execution>,
     patterns: Vec<String>,
     guides: Vec<String>,
+}
+#[derive(Deserialize)]
+struct Journal {
+    #[serde(default)]
+    pending: usize,
+    ticket: String,
+    entries: Vec<Entry>,
+}
+#[derive(Deserialize)]
+struct Entry {
+    review: Option<Review>,
+    entry: String,
+    body: String,
+}
+#[derive(Deserialize)]
+struct Review {
+    run: String,
+    role: String,
+    invitation: String,
+    accepted: i64,
+    answer: String,
+}
+impl Review {
+    fn status(&self, active: bool) -> &str {
+        if !self.answer.is_empty() {
+            return "Answered";
+        }
+        if self.run.is_empty() {
+            return "Private · awaiting assignment";
+        }
+        if !active {
+            return "Execution ended · choose a replacement";
+        }
+        if self.accepted == 1 {
+            return "Accepted · awaiting reply";
+        }
+        if self.invitation.is_empty() {
+            return "Delivery unknown · check Inbox";
+        }
+        "Invitation queued · waiting for acceptance"
+    }
 }
 #[derive(Deserialize)]
 struct Binding {
@@ -45,6 +87,7 @@ struct Seat {
 }
 #[derive(Deserialize)]
 struct Execution {
+    run: Option<String>,
     role: String,
     revision: String,
     approval: Option<String>,
@@ -81,6 +124,13 @@ const fn op(verb: &'static str, label: &'static str, fields: &'static [&'static 
         fields,
     }
 }
+const QUEUE: Operation = op("queue", "Save for review", &[]);
+const INVITE: Operation = op("invite", "Request review", &[]);
+const RECORD: Operation = op(
+    "record",
+    "Add private note",
+    &["Only on this node · not sent to agents"],
+);
 const SEAT: Operation = op(
     "seat",
     "Edit role",
@@ -112,7 +162,7 @@ const LINK: Operation = op(
 const APPLY: Operation = op(
     "apply",
     "Apply versions",
-    &["Team version", "Product version"],
+    &["Team version", "Product version (- for none)"],
 );
 const PATTERN: Operation = op("pattern", "Publish team", &["Team name on shared Drive"]);
 const GUIDE: Operation = op(
@@ -151,6 +201,57 @@ pub(crate) struct Editor {
     inputs: Vec<gpui::Entity<InputState>>,
     args: Vec<String>,
 }
+fn edge_choice(multiple: bool, current: &str, name: &str) -> String {
+    if !multiple || name == "-" {
+        return name.into();
+    }
+    let mut roles: Vec<_> = current
+        .split(',')
+        .map(str::trim)
+        .filter(|r| !r.is_empty() && *r != "-")
+        .collect();
+    if roles.contains(&name) {
+        roles.retain(|r| *r != name);
+    } else {
+        roles.push(name);
+    }
+    if roles.is_empty() {
+        "-".into()
+    } else {
+        roles.join(",")
+    }
+}
+
+impl Team {
+    fn hierarchy(&self) -> Vec<(usize, &Seat)> {
+        let mut result = Vec::new();
+        let mut stack: Vec<_> = self
+            .roles
+            .iter()
+            .rev()
+            .filter(|s| s.report == "-")
+            .map(|s| (0, s))
+            .collect();
+        while let Some((depth, seat)) = stack.pop() {
+            if result.len() >= self.roles.len() {
+                break;
+            }
+            result.push((depth, seat));
+            stack.extend(
+                self.roles
+                    .iter()
+                    .rev()
+                    .filter(|s| s.report == seat.role)
+                    .map(|s| (depth + 1, s)),
+            );
+        }
+        if result.len() != self.roles.len() {
+            return self.roles.iter().map(|s| (0, s)).collect();
+        }
+        result
+    }
+}
+
 impl Editor {
     fn new(
         id: String,
@@ -219,12 +320,34 @@ impl Editor {
                 }
             }
         }
+        if operation.verb == "queue" {
+            panel = panel.child(format!(
+                "Keep this note private until you invite a specific {} execution.",
+                self.args[1]
+            ));
+        }
+        if operation.verb == "invite" {
+            if let Some(Page::Detail { continuity, .. }) = &drive.tasks {
+                if let Some(entry) = continuity
+                    .journal
+                    .as_ref()
+                    .and_then(|j| j.entries.iter().find(|e| e.entry == self.args[0]))
+                {
+                    panel = panel
+                        .child(format!(
+                            "Share only this note with {} after acceptance?",
+                            self.args[1]
+                        ))
+                        .child(entry.body.clone());
+                }
+            }
+        }
         if operation.verb == "start" {
             panel = panel.child(
                 "Confirm the folder and request before starting. Only choose a folder you trust.",
             );
         }
-        if operation.fields.is_empty() {
+        if operation.fields.is_empty() && operation.verb != "invite" {
             panel = panel.child(format!("Confirm {} for {}?", operation.label, self.args[0]));
         }
         for (index, (name, input)) in operation.fields.iter().zip(&self.inputs).enumerate() {
@@ -258,6 +381,33 @@ impl Editor {
                         .detach();
                     }),
                 ));
+            }
+            if operation.verb == "seat" && matches!(index, 3 | 4) {
+                if let Some(Page::Detail { continuity, .. }) = &drive.tasks {
+                    let mut edges = div().flex().flex_wrap().gap_1();
+                    let names = continuity
+                        .team
+                        .iter()
+                        .flat_map(|t| &t.roles)
+                        .map(|s| s.role.as_str());
+                    for (i, name) in std::iter::once("-").chain(names).enumerate() {
+                        if name == self.inputs[0].read(cx).value().as_ref() {
+                            continue;
+                        }
+                        let field = input.clone();
+                        let role = name.to_owned();
+                        edges = edges.child(
+                            styled_action_button(Button::new(("edge", index * 32 + i)))
+                                .child(role.clone())
+                                .on_click(cx.listener(move |_, _, window, cx| {
+                                    let value =
+                                        edge_choice(index == 4, &field.read(cx).value(), &role);
+                                    field.update(cx, |s, cx| s.set_value(value, window, cx));
+                                })),
+                        );
+                    }
+                    panel = panel.child(edges);
+                }
             }
             if operation.verb == "apply" {
                 if let Some(Page::Detail { continuity, .. }) = &drive.tasks {
@@ -295,7 +445,7 @@ impl Editor {
                         action_button("task-confirm", "Confirm")
                             .disabled(drive.directory_pending())
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                let values = if inputs.is_empty() {
+                                let mut values: Vec<String> = if inputs.is_empty() {
                                     args.clone()
                                 } else {
                                     inputs
@@ -303,6 +453,9 @@ impl Editor {
                                         .map(|input| input.read(cx).value().trim().to_owned())
                                         .collect()
                                 };
+                                if operation.verb == "record" {
+                                    values.insert(0, args[1].clone());
+                                }
                                 if let Some(d) = &mut this.drive {
                                     d.send(DriveAction::Tasks(Action::Change(
                                         id.clone(),
@@ -371,6 +524,97 @@ impl Continuity {
         if let Some(editor) = drive.task_editor.as_ref().filter(|e| e.id == id) {
             return panel.child(editor.render(drive, cx)).into_any_element();
         }
+        if let Some(journal) = &self.journal {
+            let running = self
+                .executions
+                .iter()
+                .filter(|e| e.instance.is_some())
+                .count();
+            panel = panel.child(format!("{} unanswered · {running} active", journal.pending));
+            if open && (running > 0 || journal.pending > 0) {
+                panel = panel.child(
+                    "Completion pauses reviews. Review each session separately before closing it.",
+                );
+            }
+            if !open {
+                panel = panel.child("Reopening keeps your notes and does not start agents.");
+            }
+            if open {
+                panel = panel.child(control(
+                    RECORD,
+                    vec![String::new(), journal.ticket.clone()],
+                    cx,
+                ));
+            }
+            for item in &journal.entries {
+                let status = match &item.review {
+                    None => "Private".to_owned(),
+                    Some(r) => {
+                        let active = self
+                            .executions
+                            .iter()
+                            .any(|e| e.run.as_ref() == Some(&r.run));
+                        format!("{} · {}", r.role, r.status(active))
+                    }
+                };
+                panel = panel
+                    .child(div().text_xs().child(format!("{status} · {}", item.entry)))
+                    .child(item.body.clone());
+                if let Some(review) = &item.review {
+                    if !review.answer.is_empty() {
+                        panel = panel.child(format!("{} replied · {}", review.role, review.answer));
+                        continue;
+                    }
+                }
+                if !open {
+                    continue;
+                }
+                if item.review.is_none() {
+                    for seat in self.team.iter().flat_map(|t| &t.roles) {
+                        if !self
+                            .executions
+                            .iter()
+                            .any(|e| e.role == seat.role && e.run.is_some())
+                        {
+                            panel = panel.child(
+                                div()
+                                    .flex()
+                                    .flex_wrap()
+                                    .gap_1()
+                                    .child(seat.role.clone())
+                                    .child(control(
+                                        QUEUE,
+                                        vec![item.entry.clone(), seat.role.clone()],
+                                        cx,
+                                    )),
+                            );
+                        }
+                    }
+                }
+                for execution in &self.executions {
+                    let Some(run) = &execution.run else { continue };
+                    if item
+                        .review
+                        .as_ref()
+                        .is_some_and(|r| r.role != execution.role || r.run == *run)
+                    {
+                        continue;
+                    }
+                    panel = panel.child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .gap_1()
+                            .child(execution.role.clone())
+                            .child(control(
+                                INVITE,
+                                vec![item.entry.clone(), execution.role.clone(), run.clone()],
+                                cx,
+                            )),
+                    );
+                }
+            }
+        }
         if open
             && self.executions.is_empty()
             && self.bindings.is_empty()
@@ -420,8 +664,9 @@ impl Continuity {
             if !team.roles.is_empty() {
                 panel = panel.child("↑ Reports to     ↔ Collaborates with");
             }
-            for seat in &team.roles {
+            for (depth, seat) in team.hierarchy() {
                 let mut row = div()
+                    .ml(px(10.0 * depth.min(5) as f32))
                     .flex()
                     .flex_col()
                     .gap_1()
@@ -476,10 +721,14 @@ impl Continuity {
                     .gap_1()
                     .child(control(PATTERN, vec![], cx))
                     .child(control(GUIDE, vec![], cx));
-                if !self.patterns.is_empty() && !self.guides.is_empty() {
+                if !self.patterns.is_empty() && (!self.guides.is_empty() || self.journal.is_some())
+                {
                     actions = actions.child(control(
                         APPLY,
-                        vec![self.patterns[0].clone(), self.guides[0].clone()],
+                        vec![
+                            self.patterns[0].clone(),
+                            self.guides.first().cloned().unwrap_or_else(|| "-".into()),
+                        ],
                         cx,
                     ));
                 }
@@ -559,4 +808,12 @@ fn continuing_requires_the_matching_live_execution() {
     assert!(change("b", RESUME, "assistant").target(&page).is_none());
     assert!(change("a", RESUME, "other").target(&page).is_none());
     assert!(change("a", NOTE, "assistant").target(&page).is_none());
+}
+
+#[test]
+fn collaboration_toggles_without_altering_the_manager() {
+    assert_eq!(edge_choice(false, "dev", "lead"), "lead");
+    assert_eq!(edge_choice(true, "dev", "lead"), "dev,lead");
+    assert_eq!(edge_choice(true, "dev,lead", "dev"), "lead");
+    assert_eq!(edge_choice(true, "lead", "lead"), "-");
 }
