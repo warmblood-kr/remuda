@@ -10,7 +10,7 @@ earlier `dev.remuda.dryfit` builds. Pair the new app with your cluster using
 a new invitation. When both apps are installed, open the newly installed
 Remuda Browser and paste the invitation into its pairing screen.
 
-Open a `remuda-browser://pair` invitation with Camera or paste an invitation
+Use **Scan QR** in Clusters, open a `remuda-browser://pair` invitation with Camera, or paste an invitation
 into the common pairing screen. Incoming links are delivered both when the
 app is starting and when it is already open.
 

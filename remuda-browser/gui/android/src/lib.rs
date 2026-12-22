@@ -48,7 +48,32 @@ fn android_main(app: android_activity::AndroidApp) {
         std::rc::Rc::new(documents::WebViews),
         usable_bounds,
         notifications,
+        scan_invitation,
     );
+}
+
+fn scan_invitation(_: &Window) -> io::Result<()> {
+    with_activity(|env, host| {
+        env.call_method(host, jni_str!("scanInvitation"), jni_sig!("()V"), &[])?;
+        Ok(())
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_remuda_browser_InvitationScannerActivity_nativeScannedInvitation<
+    'a,
+>(
+    mut env: EnvUnowned<'a>,
+    _: JClass<'a>,
+    url: JString<'a>,
+) -> jni::sys::jboolean {
+    env.with_env(|_| {
+        Ok::<_, jni::errors::Error>(remuda_browser::submit_invitation_scan(
+            &events().0,
+            &url.to_string(),
+        ))
+    })
+    .resolve::<ThrowRuntimeExAndDefault>()
 }
 
 fn enable_notifications() {

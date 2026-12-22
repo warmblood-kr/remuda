@@ -32,6 +32,8 @@
 	</array>
 	<key>CFBundleVersion</key>
 	<string>1</string>
+	<key>NSCameraUsageDescription</key>
+	<string>Scan a Remuda Browser invitation to pair with a cluster.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Record speech to draft terminal input.</string>
 	<key>NSSpeechRecognitionUsageDescription</key>

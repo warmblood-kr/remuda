@@ -29,6 +29,12 @@ fn main() {
             .flag("-fobjc-arc")
             .flag("-fblocks")
             .compile("remuda_dictation");
+        println!("cargo:rerun-if-changed=ios/invitation_scanner.m");
+        cc::Build::new()
+            .file("ios/invitation_scanner.m")
+            .flag("-fobjc-arc")
+            .flag("-fblocks")
+            .compile("remuda_invitation_scanner");
         for framework in ["AVFoundation", "Foundation", "Speech", "UIKit"] {
             println!("cargo:rustc-link-lib=framework={framework}");
         }

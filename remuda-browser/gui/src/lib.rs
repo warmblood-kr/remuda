@@ -23,10 +23,22 @@ pub trait PairingCredentials: Send + Sync + 'static {
 #[cfg(any(target_os = "ios", target_os = "android"))]
 pub enum MobileEvent {
     OpenUrl(String),
+    ScannedInvitation(remuda::net::paired_workspace::PairedInvitation),
     #[cfg(target_os = "android")]
     Back,
     #[cfg(target_os = "android")]
     ViewportChanged,
+}
+
+#[cfg(any(target_os = "ios", target_os = "android"))]
+pub fn submit_invitation_scan(events: &async_channel::Sender<MobileEvent>, value: &str) -> bool {
+    remuda::net::paired_workspace::PairedInvitation::decode_browser_link(value).is_ok_and(
+        |invite| {
+            events
+                .try_send(MobileEvent::ScannedInvitation(invite))
+                .is_ok()
+        },
+    )
 }
 
 #[cfg(target_os = "android")]
@@ -47,12 +59,15 @@ pub fn run_android(
     documents: std::rc::Rc<dyn AndroidDocumentHost>,
     viewport: fn(&gpui::Window) -> gpui::Bounds<gpui::Pixels>,
     notifications: NotificationHooks,
+    scan_invitation: platform::InvitationScanner,
 ) {
     workspace::run_paired(
         application,
         credentials,
         events,
-        platform::WorkspacePlatform::touch(viewport).with_notifications(notifications),
+        platform::WorkspacePlatform::touch(viewport)
+            .with_notifications(notifications)
+            .with_invitation_scanner(scan_invitation),
         |cx| {
             platform::mobile_font::register_ui_fallback(cx);
             platform::mobile_font::register_terminal_font(cx);
