@@ -160,7 +160,7 @@ const LINK: Operation = op(
 const APPLY: Operation = op(
     "apply",
     "Apply versions",
-    &["Team version", "Product version"],
+    &["Team version", "Product version (- for none)"],
 );
 const PATTERN: Operation = op("pattern", "Publish team", &["Team name on shared Drive"]);
 const GUIDE: Operation = op(
@@ -199,6 +199,47 @@ pub(crate) struct Editor {
     inputs: Vec<gpui::Entity<InputState>>,
     args: Vec<String>,
 }
+fn edge_choice(multiple: bool, current: &str, name: &str) -> String {
+    if !multiple || name == "-" {
+        return name.into();
+    }
+    let mut roles: Vec<_> = current
+        .split(',')
+        .map(str::trim)
+        .filter(|r| !r.is_empty() && *r != "-")
+        .collect();
+    if roles.contains(&name) {
+        roles.retain(|r| *r != name);
+    } else {
+        roles.push(name);
+    }
+    if roles.is_empty() {
+        "-".into()
+    } else {
+        roles.join(",")
+    }
+}
+
+impl Team {
+    fn hierarchy(&self) -> Vec<(usize, &Seat)> {
+        let mut result = Vec::new();
+        let mut stack = vec![("-", 0)];
+        while let Some((parent, depth)) = stack.pop() {
+            for seat in self.roles.iter().filter(|s| s.report == parent) {
+                if result.len() >= self.roles.len() {
+                    return self.roles.iter().map(|s| (0, s)).collect();
+                }
+                result.push((depth, seat));
+                stack.push((&seat.role, depth + 1));
+            }
+        }
+        if result.len() != self.roles.len() {
+            return self.roles.iter().map(|s| (0, s)).collect();
+        }
+        result
+    }
+}
+
 impl Editor {
     fn new(
         id: String,
@@ -328,6 +369,33 @@ impl Editor {
                         .detach();
                     }),
                 ));
+            }
+            if operation.verb == "seat" && matches!(index, 3 | 4) {
+                if let Some(Page::Detail { continuity, .. }) = &drive.tasks {
+                    let mut edges = div().flex().flex_wrap().gap_1();
+                    let names = continuity
+                        .team
+                        .iter()
+                        .flat_map(|t| &t.roles)
+                        .map(|s| s.role.as_str());
+                    for (i, name) in std::iter::once("-").chain(names).enumerate() {
+                        if name == self.inputs[0].read(cx).value().as_ref() {
+                            continue;
+                        }
+                        let field = input.clone();
+                        let role = name.to_owned();
+                        edges = edges.child(
+                            styled_action_button(Button::new(("edge", index * 32 + i)))
+                                .child(role.clone())
+                                .on_click(cx.listener(move |_, _, window, cx| {
+                                    let value =
+                                        edge_choice(index == 4, &field.read(cx).value(), &role);
+                                    field.update(cx, |s, cx| s.set_value(value, window, cx));
+                                })),
+                        );
+                    }
+                    panel = panel.child(edges);
+                }
             }
             if operation.verb == "apply" {
                 if let Some(Page::Detail { continuity, .. }) = &drive.tasks {
@@ -570,8 +638,9 @@ impl Continuity {
             if !team.roles.is_empty() {
                 panel = panel.child("↑ Reports to     ↔ Collaborates with");
             }
-            for seat in &team.roles {
+            for (depth, seat) in team.hierarchy() {
                 let mut row = div()
+                    .ml(px(10.0 * depth.min(5) as f32))
                     .flex()
                     .flex_col()
                     .gap_1()
@@ -626,10 +695,14 @@ impl Continuity {
                     .gap_1()
                     .child(control(PATTERN, vec![], cx))
                     .child(control(GUIDE, vec![], cx));
-                if !self.patterns.is_empty() && !self.guides.is_empty() {
+                if !self.patterns.is_empty() && (!self.guides.is_empty() || self.journal.is_some())
+                {
                     actions = actions.child(control(
                         APPLY,
-                        vec![self.patterns[0].clone(), self.guides[0].clone()],
+                        vec![
+                            self.patterns[0].clone(),
+                            self.guides.first().cloned().unwrap_or_else(|| "-".into()),
+                        ],
                         cx,
                     ));
                 }
@@ -709,4 +782,12 @@ fn continuing_requires_the_matching_live_execution() {
     assert!(change("b", RESUME, "assistant").target(&page).is_none());
     assert!(change("a", RESUME, "other").target(&page).is_none());
     assert!(change("a", NOTE, "assistant").target(&page).is_none());
+}
+
+#[test]
+fn collaboration_toggles_without_altering_the_manager() {
+    assert_eq!(edge_choice(false, "dev", "lead"), "lead");
+    assert_eq!(edge_choice(true, "dev", "lead"), "dev,lead");
+    assert_eq!(edge_choice(true, "dev,lead", "dev"), "lead");
+    assert_eq!(edge_choice(true, "lead", "lead"), "-");
 }
