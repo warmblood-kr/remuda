@@ -352,10 +352,17 @@ enum DriveUpdate {
 }
 
 struct Drive {
+    watching: Option<u64>,
+    watch_count: u8,
+    watch_due: Option<std::time::Instant>,
     task_target: Option<(String, String, std::time::Instant)>,
     task_editor: Option<task_space::continuity::Editor>,
+    task_rule: Option<String>,
+    task_more: bool,
+    team_options_for: Option<String>,
     task_title: Option<gpui::Entity<gpui_kit::base::input::InputState>>,
     tasks: Option<task_space::Page>,
+    parked_tasks: Option<task_space::Page>,
     directory: DriveWorker,
     opens: [DriveWorker; CONCURRENT_DOCUMENT_OPENS],
     results: mpsc::Receiver<DriveReply>,
@@ -387,10 +394,17 @@ impl Drive {
         results: mpsc::Receiver<DriveReply>,
     ) -> Self {
         Self {
+            watching: None,
+            watch_count: 0,
+            watch_due: None,
             task_target: None,
             task_editor: None,
+            task_rule: None,
+            task_more: false,
+            team_options_for: None,
             task_title: None,
             tasks: None,
+            parked_tasks: None,
             directory: DriveWorker::new(directory),
             opens: opens.map(DriveWorker::new),
             results,
@@ -457,6 +471,28 @@ impl Drive {
             else {
                 continue;
             };
+            if self.watching == Some(id) {
+                self.watching = None;
+                if self.call != id || self.task_editor.is_some() {
+                    continue;
+                }
+                match result {
+                    Ok(DriveResult::Tasks(page @ task_space::Page::Index { .. }))
+                        if matches!(&self.tasks, Some(task_space::Page::Index { .. }))
+                            && self.task_title.is_none() =>
+                    {
+                        self.tasks = Some(page)
+                    }
+                    Ok(DriveResult::Tasks(page)) if matches!((&self.tasks,&page),(Some(task_space::Page::Detail{id:a,..}),task_space::Page::Detail{id:b,..}) if a==b) => {
+                        self.tasks = Some(page)
+                    }
+                    Err(_) => {
+                        self.error = Some("Could not check replies. Refresh to retry.".into())
+                    }
+                    _ => continue,
+                }
+                return Some(DriveUpdate::Changed);
+            }
             let foreground = self.latest_open == Some(id);
             if matches!(action, DriveAction::Open { review: true, .. }) {
                 if !foreground || !review_current {
@@ -473,6 +509,11 @@ impl Drive {
                         .map(|(name, id)| (name, id, std::time::Instant::now()));
                     self.task_editor = None;
                     self.task_title = None;
+                    self.task_rule = None;
+                    self.task_more = false;
+                    self.parked_tasks = None;
+                    self.watch_due = None;
+                    self.watch_count = 0;
                     self.tasks = Some(page)
                 }
                 (
@@ -1217,6 +1258,11 @@ impl Browser {
         cx: &mut Context<Self>,
         review_presentation: Option<&ReviewPresentation>,
     ) -> DriveOpen {
+        if self.show_drive && self.access.local_tasks() {
+            if let Some(drive) = &mut self.drive {
+                drive.watch_task(std::time::Instant::now());
+            }
+        }
         let mut opened_from_drive = DriveOpen::None;
         #[cfg(any(target_os = "macos", windows, target_os = "ios", target_os = "android"))]
         if let Some(intent) = self
@@ -1298,7 +1344,11 @@ impl Browser {
             .and_then(|drive| drive.poll(review_presentation.is_some()))
         {
             match update {
-                DriveUpdate::Changed => {}
+                DriveUpdate::Changed => {
+                    if let Some(drive) = self.drive.as_mut().filter(|_| self.show_drive) {
+                        drive.offer_first_task(window, cx);
+                    }
+                }
                 DriveUpdate::Document {
                     document,
                     foreground: true,

@@ -45,6 +45,7 @@ extern "C" {
         context: *mut c_void,
         complete: extern "C" fn(*mut c_void, c_int),
     );
+    fn remuda_macos_post_pairing(context: *mut c_void, done: extern "C" fn(*mut c_void, bool));
     fn remuda_macos_open_notification_settings() -> bool;
 }
 
@@ -81,4 +82,16 @@ extern "C" fn complete(context: *mut c_void, status: c_int) {
 
 pub(crate) fn open_settings() -> bool {
     unsafe { remuda_macos_open_notification_settings() }
+}
+
+pub(crate) fn post_pairing() -> Receiver<bool> {
+    let (sender, receiver) = async_channel::bounded(1);
+    let context = Box::into_raw(Box::new(sender)).cast();
+    unsafe { remuda_macos_post_pairing(context, pairing_posted) };
+    receiver
+}
+
+extern "C" fn pairing_posted(context: *mut c_void, posted: bool) {
+    let sender = unsafe { Box::from_raw(context.cast::<Sender<bool>>()) };
+    let _ = sender.try_send(posted);
 }

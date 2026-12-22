@@ -445,7 +445,8 @@ impl CatalogState {
     }
 
     pub(super) fn mouse_tracking(&self, selection: &Selection) -> bool {
-        self.current_session(selection).is_some_and(|row| row.mouse_tracking)
+        self.current_session(selection)
+            .is_some_and(|row| row.mouse_tracking)
     }
 
     pub(super) fn current_session(&self, selection: &Selection) -> Option<&Session> {
@@ -952,20 +953,35 @@ mod tests {
                 }]),
             }],
         });
-        let old = catalog.bind_selection(None, "agent".into(), "old".into()).unwrap();
+        let old = catalog
+            .bind_selection(None, "agent".into(), "old".into())
+            .unwrap();
         assert!(catalog.recovered_session(&old, "stable").is_none());
         catalog.apply_batch(CatalogBatch {
             primary_fingerprint: Some("original".into()),
             nodes: vec![CatalogNodeObservation::Primary {
                 changed: false,
-                rows: Some(catalog.sessions.rows().iter().cloned().map(|mut row| {
-                    row.recovery_id = Some("stable".into());
-                    row
-                }).collect()),
+                rows: Some(
+                    catalog
+                        .sessions
+                        .rows()
+                        .iter()
+                        .cloned()
+                        .map(|mut row| {
+                            row.recovery_id = Some("stable".into());
+                            row
+                        })
+                        .collect(),
+                ),
             }],
         });
         assert_eq!(
-            catalog.recovered_session(&old, "stable").unwrap().1.instance_id.as_deref(),
+            catalog
+                .recovered_session(&old, "stable")
+                .unwrap()
+                .1
+                .instance_id
+                .as_deref(),
             Some("replacement"),
         );
         catalog.primary_fingerprint = Some("another".into());

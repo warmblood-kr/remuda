@@ -941,12 +941,29 @@ impl Image {
         self.operator_inbox(operation, caller, None)
     }
 
+    pub(crate) fn cluster_session_inbox(&self, operation: InboxOp) -> Result<String, String> {
+        if !matches!(operation, InboxOp::SessionInbox { .. }) {
+            return Err("invalid session inbox operation".into());
+        }
+        self.operator_inbox(
+            operation,
+            CallerContext {
+                kind: CallerKind::PairedInbox,
+                ..CallerContext::default()
+            },
+            None,
+        )
+    }
+
     pub(crate) fn paired_inbox(
         &self,
         operation: InboxOp,
         mailbox: String,
         request_id: Option<&str>,
     ) -> Result<String, String> {
+        if matches!(operation, InboxOp::SessionInbox { .. }) {
+            return Err("operator inbox access denied".into());
+        }
         script::inbox::validate_paired_id(&operation, request_id)?;
         let caller = CallerContext {
             kind: CallerKind::PairedInbox,

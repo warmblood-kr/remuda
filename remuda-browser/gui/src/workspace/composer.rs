@@ -2,6 +2,7 @@
 use super::LocalGui;
 use crate::terminal::line_input::{KillLine, LineInput, MOBILE_COMPOSER_BUTTON_HEIGHT};
 use crate::theme::theme;
+use crate::widgets::editing;
 use gpui::{div, prelude::*, rgb, AnyElement, Context, Div};
 use gpui_kit::base::input::{Enter, Escape, MoveDown, MoveUp, Paste};
 
@@ -16,6 +17,7 @@ pub(super) fn view(
     cx: &Context<LocalGui>,
 ) -> impl IntoElement {
     let submit_on_enter = input.submit_on_enter();
+    let editor = input.state.clone();
     div()
         .id("line-composer")
         .key_context("TerminalComposer")
@@ -32,7 +34,7 @@ pub(super) fn view(
         }))
         .capture_key_down(cx.listener(|gui, _, _, cx| gui.mark_terminal_input(cx)))
         .capture_action(cx.listener(move |gui, action: &Enter, window, cx| {
-            if !submit_on_enter {
+            if editing::consume_enter_during_composition(&editor, cx) || !submit_on_enter {
                 return;
             }
             if action.secondary {
@@ -89,10 +91,7 @@ pub(super) fn view(
             ))
         })
         .when(submit_on_enter, |composer| {
-            composer.child(crate::widgets::editing::text_area(
-                &input.state,
-                !submit_on_enter,
-            ))
+            composer.child(editing::text_area(&input.state, !submit_on_enter))
         })
 }
 
@@ -111,7 +110,7 @@ fn touch_row(input: &LineInput, voice: Option<AnyElement>, send: impl IntoElemen
                 .border_1()
                 .border_color(rgb(theme().divider))
                 .bg(rgb(theme().input))
-                .child(crate::widgets::editing::text_area(&input.state, true)),
+                .child(editing::text_area(&input.state, true)),
         )
         .children(voice)
         .child(send)

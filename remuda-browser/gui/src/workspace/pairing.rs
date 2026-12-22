@@ -208,14 +208,11 @@ impl Pairing {
     fn handle_event(&mut self, event: MobileEvent, _window: &mut Window, cx: &mut Context<Self>) {
         match event {
             MobileEvent::OpenUrl(url) => {
-                if !self.busy {
-                    if let Ok(invite) = Invitation::decode_browser_link(&url) {
-                        self.invite = Some(invite);
-                        self.status.clear();
-                        cx.notify();
-                    }
+                if let Ok(invite) = Invitation::decode_browser_link(&url) {
+                    self.show_invitation(invite, cx);
                 }
             }
+            MobileEvent::ScannedInvitation(invite) => self.show_invitation(invite, cx),
             #[cfg(target_os = "android")]
             MobileEvent::ViewportChanged => cx.notify(),
             #[cfg(target_os = "android")]
@@ -234,6 +231,14 @@ impl Pairing {
                 _window.dismiss_virtual_keyboard();
                 cx.notify();
             }
+        }
+    }
+
+    fn show_invitation(&mut self, invite: Invitation, cx: &mut Context<Self>) {
+        if !self.busy {
+            self.invite = Some(invite);
+            self.status.clear();
+            cx.notify();
         }
     }
 
@@ -969,18 +974,29 @@ impl Render for Pairing {
                     .map(|profile| self.cluster_row(profile, cx)),
             ),
         )
-        .when(
-            self.profiles.entries.is_empty() && self.storage_available,
-            |root| root.child("Add a cluster or scan a client invitation with Camera."),
-        )
         .when(!self.busy && self.storage_available, |root| {
             root.child(
                 div()
-                    .id("paste-invitation")
-                    .p_2()
-                    .text_color(rgb(theme().info))
-                    .child("Paste Invitation")
-                    .on_click(cx.listener(|this, _, _, cx| this.paste(cx))),
+                    .flex()
+                    .flex_wrap()
+                    .gap_2()
+                    .when_some(self.platform.scan_invitation, |actions, scan| {
+                        actions.child(
+                            control("scan-invitation", "Scan QR")
+                                .aria_label("Scan invitation QR code")
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.status =
+                                        scan(window).err().map_or_else(String::new, |error| {
+                                            format!("Could not open the camera. {error}")
+                                        });
+                                    cx.notify();
+                                })),
+                        )
+                    })
+                    .child(
+                        control("paste-invitation", "Paste Invitation")
+                            .on_click(cx.listener(|this, _, _, cx| this.paste(cx))),
+                    ),
             )
         })
         .when(!self.status.is_empty(), |root| {

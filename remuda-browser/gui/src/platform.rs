@@ -51,10 +51,15 @@ impl ComposerControls {
     }
 }
 
+#[cfg(any(target_os = "ios", target_os = "android"))]
+pub type InvitationScanner = fn(&Window) -> std::io::Result<()>;
+
 #[derive(Clone, Copy)]
 pub(crate) struct WorkspacePlatform {
     viewport: fn(&Window) -> Bounds<Pixels>,
     notifications: notifications::NotificationHooks,
+    #[cfg(any(target_os = "ios", target_os = "android"))]
+    pub(crate) scan_invitation: Option<InvitationScanner>,
     pub(crate) inset_workspace: bool,
     pub(crate) mobile: bool,
     pub(crate) composer: ComposerControls,
@@ -98,6 +103,8 @@ impl WorkspacePlatform {
         Self {
             viewport,
             notifications: Default::default(),
+            #[cfg(any(target_os = "ios", target_os = "android"))]
+            scan_invitation: None,
             inset_workspace: true,
             mobile: true,
             composer: ComposerControls::SendButton,
@@ -112,6 +119,12 @@ impl WorkspacePlatform {
     pub(crate) fn inside_usable_viewport(mut self) -> Self {
         // The pairing shell already positions its children inside the usable viewport.
         self.inset_workspace = false;
+        self
+    }
+
+    #[cfg(any(target_os = "ios", target_os = "android"))]
+    pub(crate) fn with_invitation_scanner(mut self, scan: InvitationScanner) -> Self {
+        self.scan_invitation = Some(scan);
         self
     }
 

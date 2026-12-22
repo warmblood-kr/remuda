@@ -1,7 +1,7 @@
 use super::*;
 use crate::terminal::line_input::LineInput;
 use crate::workspace::Session;
-use gpui::{px, Focusable, Modifiers, TestAppContext, VisualTestContext};
+use gpui::{px, EntityInputHandler, Focusable, Modifiers, TestAppContext, VisualTestContext};
 use remuda_core::{
     protocol::{Request as DaemonRequest, Response},
     workspace::inbox::InboxOp,
@@ -33,6 +33,7 @@ impl Inbox for Fixture {
             InboxOp::ReplyEvents { .. } => json!({ "events": [], "after_seq": 0 }),
             InboxOp::Reply { .. } => return Ok(Response::Uncertain),
             InboxOp::ScheduledMail { .. } => panic!("unexpected schedule request"),
+            InboxOp::SessionInbox { .. } => panic!("unexpected session inbox request"),
             InboxOp::ThreadRoster { .. }
             | InboxOp::ThreadSend { .. }
             | InboxOp::ThreadAdmit { .. }
@@ -3072,15 +3073,18 @@ fn conversation_scrolls_from_recent_topics_and_replies_in_the_open_thread(cx: &m
     set_draft(&view, cx, "In this thread");
     view.update_in(cx, |gui, window, cx| {
         state(gui).editor.update(cx, |editor, cx| {
+            let end = "In this thread".len();
+            editor.set_selected_range(end..end, cx);
             editor.replace_and_mark_text_in_range(None, "ㅎ", Some(1..1), window, cx);
         })
     });
-    cx.simulate_keystrokes("enter");
+    cx.simulate_keystrokes("enter shift-enter");
     assert!(!requests.lock().unwrap().iter().any(|op| op.is_write()));
     view.update_in(cx, |gui, window, cx| {
         state(gui).editor.update(cx, |editor, cx| {
-            editor.unmark_text(window, cx);
-            editor.set_value("In this thread", window, cx);
+            assert!(editor.is_composing());
+            assert_eq!(editor.value().as_ref(), "In this threadㅎ");
+            editor.replace_text_in_range(None, "한", window, cx);
         })
     });
     cx.simulate_keystrokes("enter");
@@ -3091,8 +3095,10 @@ fn conversation_scrolls_from_recent_topics_and_replies_in_the_open_thread(cx: &m
                 .is_some_and(|message| message.message_id == "sent-in-thread")
         })
     });
-    assert!(requests.lock().unwrap().iter().any(|op| matches!(op,
-        InboxOp::ReplyAll { message_id, text } if message_id == "recent" && text == "In this thread")));
+    assert!(matches!(
+        requests.lock().unwrap().iter().filter(|op| op.is_write()).collect::<Vec<_>>().as_slice(),
+        [InboxOp::ReplyAll { message_id, text }] if message_id == "recent" && text == "In this thread한"
+    ));
     set_draft(&view, cx, "Keep this draft");
     let position = cx.debug_bounds("conversation-pane").unwrap().center();
     let back = gpui::MouseButton::Navigate(gpui::NavigationDirection::Back);
@@ -3589,6 +3595,21 @@ fn threads_overview_sends_to_the_recorded_reply_target(cx: &mut TestAppContext) 
     cx.simulate_input("@rem");
     wait_for_layout(&view, cx, "mention-recipient-0");
     assert!(cx.debug_bounds("mention-recipient-1").is_none());
+    view.update_in(cx, |gui, window, cx| {
+        state(gui).editor.update(cx, |editor, cx| {
+            editor.replace_and_mark_text_in_range(None, "o", Some(1..1), window, cx);
+        });
+    });
+    assert!(cx.debug_bounds("mention-menu").is_none());
+    cx.simulate_keystrokes("enter");
+    view.update_in(cx, |gui, window, cx| {
+        state(gui).editor.update(cx, |editor, cx| {
+            assert!(editor.tokens().is_empty());
+            assert!(editor.is_composing());
+            editor.unmark_text(window, cx);
+        });
+    });
+    wait_for_layout(&view, cx, "mention-recipient-0");
     click(cx, "mention-recipient-0");
     view.read_with(cx, |gui, app| {
         let draft = state(gui).editor.read(app);

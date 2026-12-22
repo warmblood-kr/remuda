@@ -16,6 +16,7 @@ pub(crate) mod catalog;
 mod composer;
 mod conversation;
 pub(crate) mod events;
+mod inbox_timestamp;
 pub(crate) mod layout;
 mod node_membership;
 mod node_operations;
@@ -25,6 +26,7 @@ mod pairing;
 pub(crate) use pairing::import_paired_profile;
 mod schedule;
 pub(crate) mod session;
+mod session_inbox;
 mod session_tree;
 mod sidebar;
 #[cfg(any(test, not(target_os = "android")))]
@@ -172,6 +174,7 @@ struct LocalGui {
     notifications: events::Notifications,
     membership: node_membership::MembershipView,
     session_menu: Option<(gpui::Point<gpui::Pixels>, Selection)>,
+    session_inbox: session_inbox::Inspector,
     agent_recovery: agent_recovery::View,
     live: Option<live_session::LiveSession>,
     live_focus: Option<gpui::FocusHandle>,
@@ -303,6 +306,7 @@ impl LocalGui {
             notifications: Default::default(),
             membership: Default::default(),
             session_menu: None,
+            session_inbox: Default::default(),
             agent_recovery: Default::default(),
             live: None,
             live_focus: None,
@@ -662,7 +666,7 @@ impl LocalGui {
         if self
             .line_input
             .as_ref()
-            .is_some_and(|editor| editor.composing(window, cx))
+            .is_some_and(|editor| editor.is_composing(cx))
         {
             return;
         }
@@ -676,6 +680,13 @@ impl LocalGui {
     fn submit_composer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         #[cfg(target_os = "ios")]
         if self.dictation.active() {
+            return;
+        }
+        if self
+            .line_input
+            .as_ref()
+            .is_some_and(|editor| editor.is_composing(cx))
+        {
             return;
         }
         if !self.input_current() {
@@ -694,9 +705,6 @@ impl LocalGui {
         let (Some(live), Some(editor)) = (&self.live, &mut self.line_input) else {
             return;
         };
-        if editor.composing(window, cx) {
-            return;
-        }
         if let Err(reason) = editor.insert_uploaded_image(window, cx) {
             self.live_notice = Some(reason);
             cx.notify();
@@ -740,7 +748,7 @@ impl LocalGui {
         let Some(editor) = &self.line_input else {
             return;
         };
-        if editor.composing(window, cx) {
+        if editor.is_composing(cx) {
             return;
         }
         let clipboard = cx.read_from_clipboard();
@@ -1104,6 +1112,7 @@ impl LocalGui {
             && self.live.is_some()
             && !reading_document
             && !navigating_controls
+            && !self.session_inbox.active()
             && !self
                 .live_focus
                 .as_ref()
@@ -1536,6 +1545,7 @@ fn open_app() {
     if destination.is_none() {
         let app = gpui_platform::application();
         let (sender, events) = async_channel::bounded(8);
+        crate::platform::ios::invitation_scanner::install(sender.clone());
         app.on_open_urls(move |urls| {
             for url in urls {
                 let _ = sender.try_send(crate::MobileEvent::OpenUrl(url));
@@ -1545,7 +1555,8 @@ fn open_app() {
             app,
             Arc::new(crate::platform::ios::credentials::Keychain),
             events,
-            WorkspacePlatform::current(),
+            WorkspacePlatform::current()
+                .with_invitation_scanner(crate::platform::ios::invitation_scanner::open),
             |cx| crate::platform::mobile_font::register_terminal_font(cx),
         );
         return;
@@ -2730,6 +2741,127 @@ mod tests {
     }
 
     #[gpui::test]
+    #[cfg(not(target_os = "ios"))]
+    fn session_inbox_menu_reads_another_session_and_back_keeps_the_terminal_draft(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use remuda_client_core::inbox::Inbox;
+        use remuda_core::{protocol::Response, workspace::inbox::InboxOp};
+        use std::sync::Mutex;
+
+        struct Mailbox(Arc<Mutex<Vec<InboxOp>>>);
+        impl Inbox for Mailbox {
+            fn supports(&self, _: &Selection) -> bool {
+                true
+            }
+            fn request(&self, operation: InboxOp) -> std::io::Result<Response> {
+                let older = matches!(
+                    operation,
+                    InboxOp::SessionInbox {
+                        before_seq: Some(_),
+                        ..
+                    }
+                );
+                self.0.lock().unwrap().push(operation);
+                Ok(Response::Value(if older {
+                    r#"{"messages":[]}"#.into()
+                } else {
+                    serde_json::json!({"previous_before_seq":14, "messages":[{
+                        "message_id":"first", "thread_id":"first", "from":{"alias":"sender"},
+                        "subject":"Inbox mail", "created_at":"2026-12-22T01:00:00Z",
+                        "text":"Read only", "is_read":false
+                    }]})
+                    .to_string()
+                }))
+            }
+        }
+        let commands = Arc::new(Mutex::new(Vec::new()));
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            let mut gui = LocalGui::new();
+            let agent = row("working");
+            gui.local_expanded = true;
+            gui.catalog_state
+                .sessions
+                .replace(vec![agent.clone(), row("recipient")]);
+            pause_preview_worker(&mut gui);
+            gui.catalog_state.pause_peer_worker();
+            gui.select_session(None, agent);
+            gui.live_focus = Some(cx.focus_handle());
+            gui.open_session_composer(window, cx);
+            gui.line_input.as_ref().unwrap().insert("draft", window, cx);
+            gui.configure_operator_inbox(Mailbox(commands.clone()));
+            gui
+        });
+        cx.simulate_resize(gpui::size(px(1000.), px(650.)));
+        let target = cx.debug_bounds("session-1").unwrap();
+        let right_click = gpui::MouseDownEvent {
+            button: gpui::MouseButton::Right,
+            position: target.center(),
+            modifiers: gpui::Modifiers::none(),
+            click_count: 1,
+            first_mouse: false,
+        };
+        cx.simulate_event(right_click.clone());
+        view.update_in(cx, |gui, window, cx| assert!(gui.navigate_back(window, cx)));
+        assert!(cx.debug_bounds("session-context-menu").is_none());
+        cx.simulate_event(right_click);
+        let item = cx.debug_bounds("session-menu-open-inbox").unwrap();
+        cx.simulate_click(item.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("session-inbox").is_some());
+        assert!(cx.debug_bounds("session-pane").is_none());
+        let older = cx.debug_bounds("session-inbox-older").unwrap();
+        cx.simulate_click(older.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+        cx.simulate_keystrokes("escape");
+        assert!(cx.debug_bounds("session-inbox").is_none());
+        view.update_in(cx, |gui, _, app| {
+            assert_eq!(gui.selection.as_ref().unwrap().name, "working");
+            assert_eq!(
+                gui.line_input.as_ref().unwrap().bytes(app).unwrap(),
+                b"draft\r"
+            );
+        });
+        view.update_in(cx, |gui, _, cx| {
+            gui.platform = WorkspacePlatform::touch(|window| gpui::Bounds {
+                origin: gpui::point(px(0.), px(0.)),
+                size: window.viewport_size(),
+            });
+            cx.notify();
+        });
+        cx.simulate_resize(gpui::size(px(384.), px(700.)));
+        view.update_in(cx, |gui, window, cx| gui.set_sidebar_open(true, window, cx));
+        cx.background_executor
+            .advance_clock(Duration::from_millis(250));
+        let target = cx.debug_bounds("session-1").unwrap();
+        cx.simulate_event(gpui::MouseDownEvent {
+            button: gpui::MouseButton::Right,
+            position: gpui::point(target.right() - px(16.), target.center().y),
+            modifiers: gpui::Modifiers::none(),
+            click_count: 1,
+            first_mouse: false,
+        });
+        let item = cx.debug_bounds("session-menu-open-inbox").unwrap();
+        let over_row = gpui::point(item.center().x, item.top() + px(4.));
+        assert!(item.contains(&over_row) && target.contains(&over_row));
+        cx.simulate_click(over_row, gpui::Modifiers::none());
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("session-inbox").is_some());
+        assert!(
+            view.read_with(cx, |gui, _| gui.selection.as_ref().unwrap().name
+                == "working")
+        );
+
+        let commands = commands.lock().unwrap();
+        assert!(matches!(commands.as_slice(), [
+            InboxOp::SessionInbox { session, instance_id, before_seq: None },
+            InboxOp::SessionInbox { session: next, instance_id: pinned, before_seq: Some(14) },
+            InboxOp::SessionInbox { session: touch, instance_id: touched, before_seq: None },
+        ] if session == "recipient" && next == session && instance_id == pinned
+             && touch == session && instance_id == touched));
+    }
+
+    #[gpui::test]
     fn failed_ssh_startup_uses_common_workspace_without_polling_locally(
         cx: &mut gpui::TestAppContext,
     ) {
@@ -3079,6 +3211,8 @@ printf '\001'"#,
     fn composer_keys_edit_lines_and_restore_draft_after_recalling_history(
         cx: &mut gpui::TestAppContext,
     ) {
+        use gpui::EntityInputHandler;
+
         let (view, cx) = cx.add_window_view(|window, cx| {
             let mut gui = LocalGui::new();
             gui.catalog_state.sessions.replace(vec![row("agent")]);
@@ -3090,6 +3224,26 @@ printf '\001'"#,
             gui
         });
         cx.simulate_keystrokes("enter");
+        view.update_in(cx, |gui, window, cx| {
+            gui.line_input
+                .as_ref()
+                .unwrap()
+                .state
+                .update(cx, |editor, cx| {
+                    editor.replace_and_mark_text_in_range(None, "한", Some(1..1), window, cx);
+                });
+        });
+        cx.simulate_keystrokes("enter shift-enter");
+        view.update_in(cx, |gui, window, cx| {
+            assert!(!gui.line_submission.is_pending());
+            let editor = gui.line_input.as_mut().unwrap();
+            assert_eq!(editor.bytes(cx).unwrap(), "한\r".as_bytes());
+            editor.state.update(cx, |editor, cx| {
+                assert!(editor.is_composing());
+                editor.unmark_text(window, cx);
+                editor.set_value("", window, cx);
+            });
+        });
         view.update_in(cx, |gui, window, cx| {
             let editor = gui.line_input.as_mut().unwrap();
             editor.insert("previous input", window, cx);
@@ -3361,6 +3515,8 @@ printf '\001'"#,
         });
         cx.simulate_resize(gpui::size(px(1000.), px(540.)));
         let tree = cx.read(|app| view.read(app).tree_scroll.bounds());
+        let sidebar = cx.debug_bounds("session-sidebar").unwrap();
+        assert_eq!(tree.right(), sidebar.right());
         cx.simulate_event(gpui::ScrollEvent {
             position: tree.center(),
             delta: gpui::ScrollDelta::Lines(gpui::point(0., -6.)),

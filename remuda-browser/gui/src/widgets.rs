@@ -75,7 +75,6 @@ pub(crate) fn scroll_area(
     palette: &'static crate::theme::Theme,
     content: impl IntoElement,
 ) -> impl IntoElement {
-    use gpui_kit::base::Scrollbar;
     div()
         .relative()
         .flex()
@@ -84,16 +83,22 @@ pub(crate) fn scroll_area(
         .min_h_0()
         .min_w_0()
         .child(content)
-        .child(
-            Scrollbar::vertical(scroll)
-                .mode(mode)
-                .styles(move |styles| {
-                    styles
-                        .thumb(|thumb| thumb.bg(rgb(palette.thumb)))
-                        .thumb_hover(|thumb| thumb.bg(rgb(palette.thumb_hover)))
-                        .thumb_active(|thumb| thumb.bg(rgb(palette.info)))
-                }),
-        )
+        .child(vertical_scrollbar(scroll, mode, palette))
+}
+
+pub(crate) fn vertical_scrollbar(
+    scroll: &gpui::ScrollHandle,
+    mode: gpui_kit::base::ScrollbarMode,
+    palette: &'static crate::theme::Theme,
+) -> gpui_kit::base::Scrollbar {
+    gpui_kit::base::Scrollbar::vertical(scroll)
+        .mode(mode)
+        .styles(|styles| {
+            styles
+                .thumb(|thumb| thumb.bg(rgb(palette.thumb)))
+                .thumb_hover(|thumb| thumb.bg(rgb(palette.thumb_hover)))
+                .thumb_active(|thumb| thumb.bg(rgb(palette.info)))
+        })
 }
 
 pub(crate) struct FullName(pub(crate) String);

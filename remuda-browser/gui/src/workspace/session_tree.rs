@@ -1,6 +1,5 @@
-use super::node_operations::NodeTarget;
-use remuda_core::workspace::agent_recovery::{Phase as RecoveryPhase, Slot as RecoverySlot};
 use super::events::Placement as NotificationPlacement;
+use super::node_operations::NodeTarget;
 use super::sidebar::{SidebarGesture, SidebarPlacement};
 use super::*;
 use crate::theme::{theme, Theme};
@@ -10,6 +9,9 @@ use cluster_status::Reachability;
 use gpui::{AnyElement, MouseButton, NavigationDirection};
 use gpui_kit::assets::IconName;
 use gpui_kit::base::{Button, SelectableText, Tab, Tabs, Toggle};
+use remuda_core::workspace::agent_recovery::{Phase as RecoveryPhase, Slot as RecoverySlot};
+
+const SIDEBAR_PADDING: gpui::Rems = gpui::rems(0.75);
 
 fn render_node_metric(
     metric: remuda_client_core::node_status::Metric,
@@ -178,6 +180,49 @@ impl LocalGui {
         .into()
     }
 
+    fn session_menu_available(&self, target: &Selection) -> bool {
+        self.can_open_session_inbox(target)
+            || self.can_force_close(target)
+            || self.can_stop_agent(target)
+    }
+
+    fn show_session_menu(
+        &mut self,
+        menu: (gpui::Point<gpui::Pixels>, Selection),
+        cx: &mut Context<Self>,
+    ) {
+        self.membership.menu = None;
+        self.session_menu = Some(menu);
+        cx.notify();
+    }
+
+    fn session_row_actions(
+        &self,
+        mut row: gpui::Stateful<gpui::Div>,
+        target: Selection,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        if !self.session_menu_available(&target) {
+            return row;
+        }
+        if self.platform.mobile {
+            let touch_target = target.clone();
+            row = row.child(
+                browser::icon_button("session-row-menu", IconName::Ellipsis, "Session actions")
+                    .on_click(cx.listener(move |this, event: &gpui::ClickEvent, _, cx| {
+                        cx.stop_propagation();
+                        this.show_session_menu((event.position(), touch_target.clone()), cx);
+                    })),
+            );
+        }
+        row.on_mouse_down(
+            MouseButton::Right,
+            cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
+                this.show_session_menu((event.position, target.clone()), cx);
+            }),
+        )
+    }
+
     pub(super) fn navigate_back(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let ime = window.insets().ime;
         if self.platform.mobile
@@ -186,6 +231,10 @@ impl LocalGui {
                 .any(|edge| *edge > px(0.))
         {
             window.dismiss_virtual_keyboard();
+            return true;
+        }
+        if self.session_menu.take().is_some() {
+            cx.notify();
             return true;
         }
         if self.notification_panel_handles_back(window, cx) {
@@ -197,7 +246,7 @@ impl LocalGui {
         if self.close_sidebar_overlay(window, cx) {
             return true;
         }
-        if self.close_schedules(window, cx) {
+        if self.close_session_inbox(window, cx) || self.close_schedules(window, cx) {
             return true;
         }
         if self.documents.as_ref().is_some_and(|docs| {
@@ -514,16 +563,18 @@ impl LocalGui {
                         !self.catalog_state.sessions.is_current(),
                     )
                 };
-            let target = self.catalog_state.bind_node(peer.map(|(_, peer)| peer.fingerprint.as_str()));
+            let target = self
+                .catalog_state
+                .bind_node(peer.map(|(_, peer)| peer.fingerprint.as_str()));
             let pending = target
                 .as_ref()
                 .and_then(|target| self.agent_recovery.slots.get(target))
                 .map(Vec::as_slice)
                 .unwrap_or_default();
             let node_matches = name.to_lowercase().contains(&query);
-            let recovery_rows = pending.iter().filter(|slot| {
-                node_matches || slot.name.to_lowercase().contains(&query)
-            });
+            let recovery_rows = pending
+                .iter()
+                .filter(|slot| node_matches || slot.name.to_lowercase().contains(&query));
             let matches = |row: &Session| {
                 !pending.iter().any(|slot| slot.name == row.name)
                     && (node_matches || row.name.to_lowercase().contains(&query))
@@ -988,6 +1039,48 @@ impl LocalGui {
         )
     }
 
+    fn render_session_list(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let entries = self.entries();
+        let empty = entries.is_empty();
+        let scrollbar_width = px(12.);
+        div()
+            .relative()
+            .flex_1()
+            .min_h_0()
+            .mx(-SIDEBAR_PADDING)
+            .child(
+                div()
+                    .id("node-tree")
+                    .debug_selector(|| "node-tree".into())
+                    .size_full()
+                    .min_h_0()
+                    .pl(SIDEBAR_PADDING)
+                    .pr(scrollbar_width)
+                    .overflow_y_scroll()
+                    .track_scroll(&self.tree_scroll)
+                    .children(
+                        entries
+                            .into_iter()
+                            .map(|entry| self.render_entry(entry, cx)),
+                    )
+                    .when(empty, |list| {
+                        list.child(div().p_2().text_sm().child("No matching sessions or nodes"))
+                    }),
+            )
+            .child(
+                crate::widgets::vertical_scrollbar(
+                    &self.tree_scroll,
+                    gpui_kit::base::ScrollbarMode::Scrolling,
+                    theme(),
+                )
+                .styles(|styles| {
+                    styles
+                        .track(|track| track.width(scrollbar_width))
+                        .thumb(|thumb| thumb.inset(px(0.)))
+                }),
+            )
+    }
+
     fn render_entry(&self, entry: Entry<'_>, cx: &mut Context<Self>) -> AnyElement {
         match entry {
             Entry::Recovery(node, slot) => {
@@ -997,18 +1090,40 @@ impl LocalGui {
                     RecoveryPhase::Starting => "Resuming",
                 };
                 let name = display_label(&slot.name);
-                div().id(SharedString::from(format!("agent-recovery-{}", slot.instance_id)))
-                    .flex().items_center().gap_2().pl_5().pr_2().py_1().min_w_0()
+                let target = Selection {
+                    peer: match &node {
+                        NodeTarget::Primary => None,
+                        NodeTarget::Peer(peer) => Some(peer.clone()),
+                    },
+                    name: slot.name.clone(),
+                    instance: slot.instance_id.clone(),
+                };
+                let row = div()
+                    .id(SharedString::from(format!(
+                        "agent-recovery-{}",
+                        slot.instance_id
+                    )))
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .pl_5()
+                    .pr_2()
+                    .py_1()
+                    .min_w_0()
                     .child(div().flex_1().min_w_0().truncate().text_sm().child(name))
-                    .child(div().text_xs().text_color(rgb(theme().muted)).child(status))
-                    .when(slot.phase == RecoveryPhase::Stopped, |row| {
-                        let slot = slot.clone();
-                        row.child(action_button("resume-agent", "Resume", false)
-                            .on_click(cx.listener(move |this, _, _, cx| {
+                    .child(div().text_xs().text_color(rgb(theme().muted)).child(status));
+                if slot.phase == RecoveryPhase::Stopped {
+                    let slot = slot.clone();
+                    self.session_row_actions(row, target, cx)
+                        .child(action_button("resume-agent", "Resume", false).on_click(
+                            cx.listener(move |this, _, _, cx| {
                                 this.resume_agent(node.clone(), slot.clone(), cx);
-                            })))
-                    })
-                    .into_any_element()
+                            }),
+                        ))
+                        .into_any_element()
+                } else {
+                    row.into_any_element()
+                }
             }
             Entry::Message(notice) => div()
                 .pl_8()
@@ -1199,16 +1314,7 @@ impl LocalGui {
                     self.catalog_state
                         .bind_selection(fp.clone(), session.name.clone(), instance)
                 }) {
-                    item = item.on_mouse_down(
-                        MouseButton::Right,
-                        cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
-                            if this.can_force_close(&target) || this.can_stop_agent(&target) {
-                                this.membership.menu = None;
-                                this.session_menu = Some((event.position, target.clone()));
-                                cx.notify();
-                            }
-                        }),
-                    );
+                    item = self.session_row_actions(item, target, cx);
                 }
                 if openable {
                     item = item
@@ -1218,6 +1324,7 @@ impl LocalGui {
                             if let Some(focus) = &this.tree_focus {
                                 focus.focus(window, cx);
                             }
+                            this.close_session_inbox(window, cx);
                             this.focused_row = row.clone();
                             this.select_session(fp.clone(), session.clone());
                             if matches!((&this.focused_row, &this.selection),
@@ -1393,7 +1500,7 @@ impl Render for LocalGui {
             .flex_col()
             .bg(rgb(theme().sidebar))
             .text_color(rgb(theme().fg))
-            .p_3()
+            .p(SIDEBAR_PADDING)
             .w(px(panel_width))
             .h_full()
             .occlude()
@@ -1412,6 +1519,7 @@ impl Render for LocalGui {
             .track_focus(&focus)
             .on_key_down(cx.listener(Self::tree_key));
         let docs = self.documents.clone();
+        let task_tab = docs.as_ref().and_then(|d| d.read(cx).task_tab());
         let drive_status = docs
             .as_ref()
             .and_then(|docs| docs.read(cx).drive_status(window, self.platform));
@@ -1425,8 +1533,9 @@ impl Render for LocalGui {
         let document_selected = docs
             .as_ref()
             .is_some_and(|docs| docs.read(cx).showing_document());
-        let showing_schedule = self.schedules.active();
-        let split = !showing_schedule
+        let showing_inbox = self.session_inbox.active();
+        let showing_secondary = self.schedules.active() || showing_inbox;
+        let split = !showing_secondary
             && workspace_wide
             && ((showing_sessions && self.selection.is_some()) || overview_thread)
             && docs.as_ref().is_some_and(|docs| {
@@ -1487,11 +1596,11 @@ impl Render for LocalGui {
             self.document_split.stop();
             (pane_width, pane_width)
         };
-        let node_panel = (showing_sessions && !document_selected && !showing_schedule)
+        let node_panel = (showing_sessions && !document_selected && !showing_secondary)
             .then(|| self.selected_node_panel(width < 360., cx))
             .flatten();
         let showing_node = node_panel.is_some();
-        let document = if !showing_schedule && (split || document_selected) {
+        let document = if !showing_secondary && (split || document_selected) {
             docs.as_ref().map(|docs| {
                 docs.update(cx, |docs, cx| {
                     docs.document_panel(
@@ -1518,11 +1627,11 @@ impl Render for LocalGui {
             .get_or_insert_with(|| cx.focus_handle())
             .clone();
         let showing_conversation = self.showing_conversation(window);
-        let showing_session_pane = !showing_schedule
+        let showing_session_pane = !showing_secondary
             && (showing_sessions || overview_thread)
             && !showing_node
             && (split || !document_selected);
-        if !showing_schedule {
+        if !showing_secondary {
             self.update_terminal_visibility(showing_session_pane && !showing_conversation);
         }
         let showing_archive = self.conversation.archive_visible;
@@ -1627,8 +1736,6 @@ impl Render for LocalGui {
         } else {
             (session_layout, None)
         };
-        let entries = self.entries();
-        let empty = entries.is_empty();
         let show_help = self.show_help;
         let filtered = self.attention_only;
         let sidebar_scrim = div()
@@ -1682,12 +1789,7 @@ impl Render for LocalGui {
             // Leave the PTY's plain Tab and Shift+Tab handling intact.
             .capture_key_down(cx.listener(move |this, event: &gpui::KeyDownEvent, window, cx| {
                 if event.keystroke.key == "escape" {
-                    if this.session_menu.take().is_some() {
-                        cx.stop_propagation();
-                        cx.notify();
-                        return;
-                    }
-                    if (this.notifications_can_go_back(window, cx) || this.schedules.active()) && this.navigate_back(window, cx) {
+                    if (this.session_menu.is_some() || this.notifications_can_go_back(window, cx) || this.schedules.active() || this.session_inbox.active()) && this.navigate_back(window, cx) {
                         cx.stop_propagation();
                         return;
                     }
@@ -1754,23 +1856,30 @@ impl Render for LocalGui {
                                         })),
                                 )
                             })
-                            .when(docs.is_some(), |tabs| {
-                                tabs.child(
-                                    tab("local-drive-tab", "Drive", self.drive_selected, IconName::Database, theme()).on_click(
-                                        cx.listener(|this, _, window, cx| {
+                            .map(|mut tabs| {
+                                for (tasks,id,label,icon) in [
+                                    (true,"local-tasks-tab","Tasks",IconName::FileText),
+                                    (false,"local-drive-tab","Drive",IconName::Database),
+                                ] {
+                                    if docs.is_none() || (tasks && task_tab.is_none()) { continue; }
+                                    let selected = self.drive_selected && task_tab.unwrap_or(false)==tasks;
+                                    tabs=tabs.child(tab(id,label,selected,icon,theme()).on_click(
+                                        cx.listener(move |this, _, window, cx| {
                                             this.drive_selected = true;
                                             this.select_sessions_surface();
                                             this.close_sidebar_overlay(window, cx);
                                             if let Some(docs) = &this.documents {
                                                 docs.update(cx, |docs, cx| {
                                                     docs.select_terminal(cx);
+                                                    docs.select_task_surface(tasks);
                                                     docs.select_drive(window, cx);
                                                 });
                                             }
                                             cx.notify();
                                         }),
-                                    ),
-                                )
+                                    ));
+                                }
+                                tabs
                             }),
                     )
                 })
@@ -1940,33 +2049,7 @@ impl Render for LocalGui {
                                 ),
                         )
                     })
-                    .when(!show_help, |d| {
-                        d.child(crate::widgets::scroll_area(
-                            &self.tree_scroll,
-                            gpui_kit::base::ScrollbarMode::Scrolling,
-                            theme(),
-                            div()
-                                .id("node-tree")
-                                .debug_selector(|| "node-tree".into())
-                                .flex_1()
-                                .min_h_0()
-                                .overflow_y_scroll()
-                                .track_scroll(&self.tree_scroll)
-                                .children(
-                                    entries
-                                        .into_iter()
-                                        .map(|entry| self.render_entry(entry, cx)),
-                                )
-                                .when(empty, |d| {
-                                    d.child(
-                                        div()
-                                            .p_2()
-                                            .text_sm()
-                                            .child("No matching sessions or nodes"),
-                                    )
-                                }),
-                        ))
-                    })
+                    .when(!show_help, |d| d.child(self.render_session_list(cx)))
                 }),
             )))
             .when(docked || self.resize_start.is_some(), |root| {
@@ -2016,13 +2099,15 @@ impl Render for LocalGui {
                     .child(div().flex().items_center().flex_none()
                         .min_h(px(42.)).px_3()
                         .when(!overlay, |bar| bar.child(self.sidebar_button(drawer_open, false, cx)))
-                        .when(!showing_schedule, |bar| bar.children(content_tabs)
+                        .when(!showing_secondary, |bar| bar.children(content_tabs)
                             .when_some(header_layout, |bar, layout| bar.child(div().ml_auto().child(layout))))
                         .when_some(self.notification_back_button(cx), |bar, button| bar.child(button))
                         .when_some(self.notification_button(cx), |bar, button| {
                             bar.child(div().ml_auto().child(button))
                         }))
-                    .when(document_selected && !split && !showing_schedule, |body| {
+                    .children(self.session_inbox_panel(cx))
+                    .when(!showing_inbox, |content| content
+                    .when(document_selected && !split && !showing_secondary, |body| {
                         let destination = if self.drive_selected {
                             "‹ Drive"
                         } else if self.thread_back_label().is_some() {
@@ -2332,7 +2417,7 @@ impl Render for LocalGui {
                                 ))
                             })
                             .when_some(document, |d, doc| d.child(doc)),
-                    )),
+                    ))),
             )
             .when(notifications_docked, |root| root.children(self.notification_center(cx)))
             .when(edge_swipe, |root| {
@@ -2349,12 +2434,14 @@ impl Render for LocalGui {
                         })),
                 ))
             })
-            .when_some(self.session_menu.clone().filter(|(_, target)| self.can_force_close(target) || self.can_stop_agent(target)), |root, (position, target)| {
+            .when_some(self.session_menu.clone().filter(|(_, target)| self.session_menu_available(target)), |root, (position, target)| {
                 let stop_target = target.clone();
-                root.child(gpui::deferred(gpui::anchored().position(position).child(
+                let inbox_target = target.clone();
+                root.child(gpui::deferred(gpui::anchored().position(position).snap_to_window().child(
                     div()
                         .id("session-context-menu")
                         .debug_selector(|| "session-context-menu".into())
+                        .occlude()
                         .p_1()
                         .bg(rgb(theme().surface))
                         .border_1()
@@ -2366,6 +2453,12 @@ impl Render for LocalGui {
                                 cx.notify();
                             }
                         }))
+                        .when(self.can_open_session_inbox(&inbox_target), |menu| menu
+                            .child(action_button("session-menu-open-inbox", "Open Inbox", false)
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.session_menu = None;
+                                    this.open_session_inbox(inbox_target.clone(), window, cx);
+                                }))))
                         .when(self.can_stop_agent(&stop_target), |menu| menu
                             .child(action_button("session-menu-stop-agent", "Stop Agent…", false)
                                 .on_click(cx.listener(move |this, _, window, cx| {

@@ -4683,6 +4683,102 @@ fn assert_native_inbox_scope(
 }
 
 #[test]
+#[ignore = "requires the real Butler mod in REMUDA_BUTLER_MAIL_TEST_REPO"]
+fn session_inbox_reads_the_exact_node_without_marking_mail_read() {
+    use remuda::workspace::inbox::{session_inbox_page, NativeInbox, PairedInbox, Selection};
+
+    let repo = PathBuf::from(std::env::var_os("REMUDA_BUTLER_MAIL_TEST_REPO").unwrap());
+    let gateway = Node::start("session-inbox-gateway");
+    let target = Node::start("session-inbox-destination");
+    admit_nodes(&[&gateway, &target]);
+    let gateway_listener = Listener::start(&gateway);
+    let target_listener = Listener::start(&target);
+    point_client_at(&gateway, &target, &target_listener);
+    let (owner, _) = redeem_browser_invite(&gateway, gateway_listener.address, "--owner");
+    let (restricted, restricted_key) =
+        redeem_browser_invite(&gateway, gateway_listener.address, "--client");
+    let restricted_fp = encoding::fingerprint(&restricted_key);
+    let home = target.fingerprint();
+    write_private_cluster_file(
+        &gateway,
+        "operator-inbox.json",
+        &serde_json::to_vec(&serde_json::json!({"destinations": {(&restricted_fp): [&home]}}))
+            .unwrap(),
+    );
+
+    let seed = |node: &Node, body: &str| {
+        boot_paired_inline_butler(node, &repo, "while IFS= read -r _; do :; done");
+        eval_node(
+            node,
+            &format!(
+                r#"
+            local agent = assert(remuda._butler_bus.agents.butler)
+            local mail = remuda._butler_mail
+            local author = {{host='local', id='fixture-author', alias='author', session='author'}}
+            local address = {{host='local', id=agent.id, alias='butler', session='butler'}}
+            assert(mail.queue(author, address, {body:?}, 'Fixture'))
+            return agent.instance_id
+        "#
+            ),
+        )
+    };
+    let gateway_instance = seed(&gateway, "gateway only");
+    let instance = seed(&target, "target only");
+    let native = NativeInbox::new(&remuda::daemon::socket_path_in(
+        &gateway.runtime,
+        &gateway.name,
+    ));
+    let owner = PairedInbox(owner);
+    let selected = Selection {
+        name: "butler".into(),
+        instance,
+        peer: Some(home),
+    };
+    let local = Selection {
+        instance: gateway_instance.clone(),
+        peer: None,
+        ..selected.clone()
+    };
+    let target_mailbox = target.state.join("remuda/cluster/browser-owner-mailbox");
+    assert!(!target_mailbox.exists());
+
+    let own = session_inbox_page(&native, &local, None).unwrap();
+    assert_eq!(own.messages[0].text, "gateway only");
+    let remote = session_inbox_page(&native, &selected, None).unwrap();
+    assert_eq!(remote.messages.len(), 1);
+    assert_eq!(remote.messages[0].text, "target only");
+    assert!(!remote.messages[0].is_read);
+    let paired = session_inbox_page(&owner, &selected, None).unwrap();
+    assert!(remote.messages == paired.messages);
+    assert!(
+        !target_mailbox.exists(),
+        "session lookup provisioned an operator mailbox"
+    );
+
+    let wrong_instance = Selection {
+        instance: gateway_instance,
+        ..selected.clone()
+    };
+    let error = session_inbox_page(&owner, &wrong_instance, None)
+        .err()
+        .unwrap();
+    assert!(error.to_string().contains("no longer the current instance"));
+    let error = session_inbox_page(&PairedInbox(restricted), &selected, None)
+        .err()
+        .unwrap();
+    assert_eq!(error.kind(), std::io::ErrorKind::PermissionDenied);
+    let unread = eval_node(
+        &target,
+        "return remuda._butler_mail.unread(remuda._butler_bus.agents.butler.id)",
+    );
+    assert_eq!(unread, "1");
+
+    eval_node(&target, "remuda._butler_session_inbox = nil; return true");
+    let error = session_inbox_page(&owner, &selected, None).err().unwrap();
+    assert!(error.to_string().contains("Upgrade Butler"));
+}
+
+#[test]
 #[ignore = "requires REMUDA_LEGACY_INBOX_BIN and REMUDA_BUTLER_MAIL_TEST_REPO"]
 fn scoped_inbox_client_still_uses_an_authorized_downlevel_mailbox() {
     use remuda::workspace::inbox::{Inbox, NativeInbox, PairedInbox};

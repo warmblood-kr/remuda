@@ -145,15 +145,12 @@ impl LocalGui {
         true
     }
 
-    pub(super) fn send_notification_reply(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.send_notification_reply_via(window, cx, |terminal, target| {
-            terminal.input(target, true)
-        });
+    pub(super) fn send_notification_reply(&mut self, cx: &mut Context<Self>) {
+        self.send_notification_reply_via(cx, |terminal, target| terminal.input(target, true));
     }
 
     fn send_notification_reply_via(
         &mut self,
-        window: &mut Window,
         cx: &mut Context<Self>,
         input: impl FnOnce(&WorkspaceTerminal, &Selection) -> std::io::Result<live_session::LiveSession>,
     ) {
@@ -163,7 +160,7 @@ impl LocalGui {
         let Some(draft) = self.notifications.replies.get(id) else {
             return;
         };
-        if !draft.can_send(cx) || draft.editor.composing(window, cx) {
+        if !draft.can_send(cx) || draft.editor.is_composing(cx) {
             return;
         }
 
@@ -258,6 +255,7 @@ mod tests {
     use super::*;
     use crate::terminal::input_worker::InputHelper;
     use crate::workspace::session::Session;
+    use gpui::EntityInputHandler;
     use remuda_core::protocol::{Request, Response};
     use remuda_core::workspace::events::Page;
     use std::{io, sync::mpsc, time::Instant};
@@ -330,6 +328,24 @@ mod tests {
         cx.simulate_click(button.center(), gpui::Modifiers::none());
         assert!(cx.debug_bounds("notification-reply-composer").is_some());
         assert!(cx.debug_bounds("send-notification-reply").is_some());
+        view.update_in(cx, |gui, window, cx| {
+            gui.notifications.replies["denial"]
+                .editor
+                .state
+                .update(cx, |editor, cx| {
+                    editor.replace_and_mark_text_in_range(None, "한", Some(1..1), window, cx);
+                });
+        });
+        cx.simulate_keystrokes("enter shift-enter");
+        view.update_in(cx, |gui, window, cx| {
+            let draft = &gui.notifications.replies["denial"];
+            assert_eq!(draft.editor.bytes(cx).unwrap(), "한\r".as_bytes());
+            draft.editor.state.update(cx, |editor, cx| {
+                assert!(editor.is_composing());
+                editor.unmark_text(window, cx);
+                editor.set_value("", window, cx);
+            });
+        });
 
         view.update_in(cx, |gui, window, cx| {
             let body = "PR #113 머지 승인합니다.";
@@ -350,7 +366,7 @@ mod tests {
                 (Response::Ack { duplicate: false }, true),
             ] {
                 let (requests, received) = mpsc::channel();
-                gui.send_notification_reply_via(window, cx, |_, target| {
+                gui.send_notification_reply_via(cx, |_, target| {
                     assert_eq!(target.name, "recipient");
                     assert_eq!(target.instance, "original");
                     let helper = InputHelper::with_input_transport(
@@ -448,9 +464,7 @@ mod tests {
                 },
                 gui.platform,
             );
-            gui.send_notification_reply_via(window, cx, |_, _| {
-                panic!("closed question cannot be sent")
-            });
+            gui.send_notification_reply_via(cx, |_, _| panic!("closed question cannot be sent"));
             assert_eq!(
                 gui.notifications.replies["question"]
                     .editor
@@ -470,7 +484,7 @@ mod tests {
             gui.catalog_state
                 .sessions
                 .replace(vec![row("recipient", "new-instance")]);
-            gui.send_notification_reply_via(window, cx, |_, _| {
+            gui.send_notification_reply_via(cx, |_, _| {
                 panic!("replacement session cannot receive the reply")
             });
             assert!(gui.notifications.replies["denial"]

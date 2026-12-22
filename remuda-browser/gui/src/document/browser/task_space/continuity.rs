@@ -5,14 +5,65 @@ use serde::Deserialize;
 #[derive(Default, Deserialize)]
 #[serde(default)]
 pub(crate) struct Continuity {
+    flow: bool,
+    local_title: bool,
+    library: Option<Vec<Rule>>,
+    pub(super) delivery: Option<Delivery>,
+    role_folders: bool,
+    fresh_team: bool,
+    restore_team: bool,
+    #[serde(skip)]
+    pub(super) outcomes: Vec<String>,
+    journal: Option<Journal>,
     warnings: Vec<String>,
+    versions: Vec<Artifact>,
+    pub(super) result: Option<Outcome>,
     pub(super) copies: Vec<String>,
     bindings: Vec<Binding>,
     team: Option<Team>,
     executions: Vec<Execution>,
     patterns: Vec<String>,
+    methods: Option<Vec<Method>>,
+    pub(super) proposal: Option<Proposal>,
+    threads: bool,
+    drafts: bool,
+    pub(super) conversation: Option<Thread>,
     guides: Vec<String>,
 }
+#[derive(Deserialize)]
+pub(super) struct Delivery {
+    pub(super) ticket: String,
+    request: String,
+    pub(super) ready: bool,
+    pub(super) failed: bool,
+}
+pub(super) const DELIVER: Operation = op("deliver", "Deliver saved request", &[]);
+#[derive(Deserialize)]
+struct Method {
+    id: String,
+    label: String,
+}
+#[derive(Deserialize)]
+pub(super) struct Proposal {
+    team: Team,
+    token: String,
+}
+#[derive(Deserialize)]
+struct Artifact {
+    path: String,
+    version: String,
+    sha: String,
+}
+#[derive(Deserialize)]
+pub(super) struct Outcome {
+    pub(super) decision: String,
+    pub(super) copy: String,
+    pub(super) version: String,
+}
+mod journal;
+pub(super) mod restore;
+mod review;
+use journal::Journal;
 #[derive(Deserialize)]
 struct Binding {
     role: String,
@@ -21,18 +72,40 @@ struct Binding {
     conversation: Option<Conversation>,
 }
 #[derive(Deserialize)]
+pub(super) struct Thread {
+    #[serde(default)]
+    focused: bool,
+    role: String,
+    messages: Vec<Conversation>,
+    older: Option<String>,
+}
+#[derive(Deserialize)]
 struct Conversation {
+    sender: Option<String>,
+    source: Option<String>,
+    #[serde(default)]
+    truncated: bool,
     text: String,
     original: bool,
 }
 #[derive(Default, Deserialize)]
 struct Team {
+    #[serde(default)]
+    guidance: Vec<Rule>,
+    version: Option<String>,
     roles: Vec<Seat>,
     instructions: Option<String>,
     pattern_hash: Option<String>,
     guide_hash: Option<String>,
     pattern: Option<String>,
     guide: Option<String>,
+}
+#[derive(Deserialize)]
+struct Rule {
+    id: String,
+    scope: String,
+    label: String,
+    body: String,
 }
 #[derive(Deserialize)]
 struct Seat {
@@ -42,9 +115,16 @@ struct Seat {
     report: String,
     peers: String,
     prompt: String,
+    skill: Option<String>,
 }
 #[derive(Deserialize)]
 struct Execution {
+    recovery: Option<String>,
+    launched_by: Option<String>,
+    #[serde(default)]
+    changed: bool,
+    previous: Option<String>,
+    run: Option<String>,
     role: String,
     revision: String,
     approval: Option<String>,
@@ -65,6 +145,8 @@ struct Workspace {
     #[serde(default)]
     archived: bool,
     #[serde(default)]
+    folder: bool,
+    #[serde(default)]
     owned: bool,
 }
 
@@ -74,13 +156,30 @@ pub(crate) struct Operation {
     label: &'static str,
     fields: &'static [&'static str],
 }
-const fn op(verb: &'static str, label: &'static str, fields: &'static [&'static str]) -> Operation {
+pub(super) const fn op(
+    verb: &'static str,
+    label: &'static str,
+    fields: &'static [&'static str],
+) -> Operation {
     Operation {
         verb,
         label,
         fields,
     }
 }
+const PICKUP: Operation = op("pickup", "Resume and invite", &[]);
+const FOLLOW: Operation = op(
+    "follow",
+    "Ask a follow-up",
+    &["Next question · saved for this role until invited"],
+);
+const QUEUE: Operation = op("queue", "Save for review", &[]);
+const INVITE: Operation = op("invite", "Request review", &[]);
+const RECORD: Operation = op(
+    "record",
+    "Add private note",
+    &["Only on this node · not sent to agents"],
+);
 const SEAT: Operation = op(
     "seat",
     "Edit role",
@@ -91,7 +190,13 @@ const SEAT: Operation = op(
         "Reports to",
         "Collaborators (comma separated)",
         "Role prompt",
+        "Required Drive skill name (optional)",
     ],
+);
+const FOLDER: Operation = op(
+    "folder",
+    "Choose local folder",
+    &["Existing folder outside Git"],
 );
 const PREPARE: Operation = op(
     "prepare",
@@ -109,10 +214,23 @@ const LINK: Operation = op(
     "Link assignment",
     &["Role", "Original assignment message ID"],
 );
+const EXCERPT: Operation = op(
+    "excerpt",
+    "Prepare for review",
+    &["Edit a private excerpt · invite a reviewer after saving"],
+);
+fn excerpt_args(text: &str, ticket: &str, role: &str, source: &str) -> Vec<String> {
+    vec![text.into(), ticket.into(), role.into(), source.into()]
+}
+const CHOOSE: Operation = op(
+    "choose",
+    "Choose this Inbox reply",
+    &["Why this version? (optional)"],
+);
 const APPLY: Operation = op(
     "apply",
     "Apply versions",
-    &["Team version", "Product version"],
+    &["Team version", "Product version (- for none)"],
 );
 const PATTERN: Operation = op("pattern", "Publish team", &["Team name on shared Drive"]);
 const GUIDE: Operation = op(
@@ -151,6 +269,101 @@ pub(crate) struct Editor {
     inputs: Vec<gpui::Entity<InputState>>,
     args: Vec<String>,
 }
+fn edge_choice(multiple: bool, current: &str, name: &str) -> String {
+    if !multiple || name == "-" {
+        return name.into();
+    }
+    let mut roles: Vec<_> = current
+        .split(',')
+        .map(str::trim)
+        .filter(|r| !r.is_empty() && *r != "-")
+        .collect();
+    if roles.contains(&name) {
+        roles.retain(|r| *r != name);
+    } else {
+        roles.push(name);
+    }
+    if roles.is_empty() {
+        "-".into()
+    } else {
+        roles.join(",")
+    }
+}
+
+pub(super) fn method_preview(body: &str) -> Option<String> {
+    let team: Team = serde_json::from_str(body).ok()?;
+    if team.roles.len() != 2 {
+        return None;
+    }
+    Some(
+        team.roles
+            .into_iter()
+            .map(|r| {
+                format!(
+                    "{} · {} / {} — {} · Skill {}",
+                    r.role,
+                    r.kind,
+                    r.model,
+                    r.prompt,
+                    r.skill.as_deref().unwrap_or("none")
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("\n"),
+    )
+}
+
+impl Team {
+    fn hierarchy(&self) -> Vec<(usize, &Seat)> {
+        let mut result = Vec::new();
+        let mut stack: Vec<_> = self
+            .roles
+            .iter()
+            .rev()
+            .filter(|s| s.report == "-")
+            .map(|s| (0, s))
+            .collect();
+        while let Some((depth, seat)) = stack.pop() {
+            if result.len() >= self.roles.len() {
+                break;
+            }
+            result.push((depth, seat));
+            stack.extend(
+                self.roles
+                    .iter()
+                    .rev()
+                    .filter(|s| s.report == seat.role)
+                    .map(|s| (depth + 1, s)),
+            );
+        }
+        if result.len() != self.roles.len() {
+            return self.roles.iter().map(|s| (0, s)).collect();
+        }
+        result
+    }
+}
+
+impl Operation {
+    // Keep immutable identifiers from the displayed snapshot out of editable fields.
+    fn prepare(self, args: &[String], values: &mut Vec<String>) {
+        match self.verb {
+            "seat" if values.last().is_some_and(String::is_empty) => {
+                values.pop();
+            }
+            "configure" => values.truncate(2),
+            "brief" | "follow" | "excerpt" | "revise" | "choose" | "adopt" => {
+                if matches!(self.verb, "choose" | "adopt") && values[0].is_empty() {
+                    values[0] = "-".into();
+                }
+                values.splice(0..0, args[self.fields.len()..].iter().cloned());
+            }
+            "method" | "template" => values.extend_from_slice(&args[self.fields.len()..]),
+            "record" | "folder" => values.insert(0, args[1].clone()),
+            _ => {}
+        }
+    }
+}
+
 impl Editor {
     fn new(
         id: String,
@@ -192,12 +405,20 @@ impl Editor {
             .border_color(rgb(theme().muted));
         let operation = self.operation;
         panel = panel.child(operation.label);
+        let choosing = operation.verb == restore::SELECT.verb;
+        let mut args = self.args.clone();
+        if choosing {
+            if let Some(Page::Detail { continuity, .. }) = &drive.tasks {
+                panel = continuity.chooser(panel, &self.args, cx);
+                args = continuity.selections(&self.args);
+            } else {
+                args.clear();
+            }
+        }
         if let Some(Page::Detail { continuity, .. }) = &drive.tasks {
-            if let Some(run) = continuity
-                .executions
-                .iter()
-                .find(|r| operation.fields.is_empty() && Some(&r.role) == self.args.first())
-            {
+            if let Some(run) = continuity.executions.iter().find(|r| {
+                !choosing && operation.fields.is_empty() && Some(&r.role) == self.args.first()
+            }) {
                 panel = panel.child(format!(
                     "{} · {} / {} · {} · {}",
                     run.role,
@@ -209,6 +430,16 @@ impl Editor {
                 if let Some(team) = &continuity.team {
                     if let Some(seat) = team.roles.iter().find(|s| s.role == run.role) {
                         panel = panel.child(seat.prompt.clone());
+                        if let Some(skill) = &seat.skill {
+                            panel = panel.child(format!("Required skill · {skill}"));
+                        }
+                        for rule in &team.guidance {
+                            if !rule.scope.starts_with("role:")
+                                || rule.scope.strip_prefix("role:") == Some(&run.role)
+                            {
+                                panel = panel.child(format!("{} · {}", rule.label, rule.body));
+                            }
+                        }
                     }
                     if let Some(g) = &team.instructions {
                         panel = panel.child(g.clone());
@@ -219,19 +450,104 @@ impl Editor {
                 }
             }
         }
+        if operation.verb == "queue" {
+            panel = panel.child(format!(
+                "Keep this note private until you invite a specific {} execution.",
+                self.args[1]
+            ));
+        }
+        if let Some(Page::Detail { continuity, .. }) = &drive.tasks {
+            if operation.verb == "invite" {
+                if let Some(run) = continuity
+                    .executions
+                    .iter()
+                    .find(|e| e.run.as_ref() == self.args.get(2))
+                {
+                    panel = panel.child(format!(
+                        "Recipient · {} · {} / {} · {} · {}",
+                        run.role,
+                        run.workspace.kind,
+                        run.workspace.model,
+                        run.workspace.dir,
+                        run.instance.as_deref().unwrap_or("Check session")
+                    ));
+                }
+            }
+            if operation.verb == "choose" {
+                if let Some(m) = continuity
+                    .bindings
+                    .iter()
+                    .filter_map(|b| b.conversation.as_ref())
+                    .chain(continuity.conversation.iter().flat_map(|t| &t.messages))
+                    .find(|m| m.source.as_ref() == self.args.get(3))
+                {
+                    panel = panel
+                        .child(m.text.clone())
+                        .child("Kept on this computer. No message will be sent.");
+                }
+            }
+            if let Some(journal) = &continuity.journal {
+                if let Some(preview) = journal.preview(operation.verb, &self.args) {
+                    panel = panel.child(preview);
+                }
+            }
+        }
+        if operation.verb == "export" {
+            panel=panel.child(format!("remuda:///tasks/{}/artifacts/…/result.txt · new version. Review the saved file before completing.",self.id));
+        }
+        if operation.verb == "template" {
+            panel=panel.child("Save roles, models, relationships and skill names locally. Only named roles keep their prompts. Other roles receive a generic instruction. No product rules, folders or messages.");
+            if let Some(Page::Detail { continuity, .. }) = &drive.tasks {
+                for seat in continuity.team.iter().flat_map(|team| &team.roles) {
+                    panel = panel.child(format!(
+                        "{} · {} / {} · {}",
+                        seat.role, seat.kind, seat.model, seat.prompt
+                    ));
+                }
+            }
+        }
+        if operation.verb == "finish" {
+            panel=panel.child(format!("Keep this version with the chosen result on this computer? All task files will be archived on Drive. Sessions stay open.\n{} · v{}\n{}",args[1],args[2],args[3]));
+        }
+        if operation.verb == "configure" {
+            panel=panel.child(self.args[2].clone()).child("Changes future launches on this task only. Running roles keep their current instructions.");
+        }
+        if operation.verb == "method" {
+            panel=panel.child("On this computer only. Writer → reviewer → writer for corrections → you. Only the role settings and instructions below are reused. No previous files or permissions.");
+            if let Some(Page::Detail { continuity, .. }) = &drive.tasks {
+                if let Some(team) = &continuity.team {
+                    for seat in &team.roles {
+                        panel =
+                            panel.child(format!("{} · {} / {}", seat.role, seat.kind, seat.model));
+                    }
+                }
+            }
+        }
+        if operation.verb == "folder" {
+            panel=panel.child(format!("Prepare a separate folder for {}. The agent will have access to this folder. Existing files stay in place. This does not start a session.", self.args[1]));
+        }
         if operation.verb == "start" {
             panel = panel.child(
                 "Confirm the folder and request before starting. Only choose a folder you trust.",
             );
         }
-        if operation.fields.is_empty() {
+        if !choosing
+            && operation.fields.is_empty()
+            && !matches!(
+                operation.verb,
+                "invite" | "approve" | "configure" | "finish" | "export"
+            )
+        {
             panel = panel.child(format!("Confirm {} for {}?", operation.label, self.args[0]));
         }
         for (index, (name, input)) in operation.fields.iter().zip(&self.inputs).enumerate() {
-            panel = panel
-                .child(div().text_xs().child(*name))
-                .child(crate::widgets::editing::text_field(input, false));
-            if operation.verb == "start" && index == 0 {
+            panel = panel.child(div().text_xs().child(*name)).child(
+                div()
+                    .flex_none()
+                    .h(px(36.))
+                    .child(crate::widgets::editing::text_field(input, false)),
+            );
+            if matches!(operation.verb, "start" | "folder") && index == 0 {
                 let field = input.clone();
                 panel = panel.child(action_button("task-folder", "Choose folder…").on_click(
                     cx.listener(move |_, _, window, cx| {
@@ -259,7 +575,57 @@ impl Editor {
                     }),
                 ));
             }
-            if operation.verb == "apply" {
+            if operation.verb == "follow" {
+                if let Some(Page::Detail { files, .. }) = &drive.tasks {
+                    let mut links = div().flex().flex_wrap().gap_1();
+                    for (i, uri) in files.iter().enumerate() {
+                        let field = input.clone();
+                        let path = uri.clone();
+                        let name = uri.rsplit('/').take(2).collect::<Vec<_>>();
+                        let label =
+                            format!("Include {} · {:.10}", name[0], name.get(1).unwrap_or(&""));
+                        links = links.child(
+                            styled_action_button(Button::new(("include-file", i)))
+                                .child(label)
+                                .on_click(cx.listener(move |_, _, window, cx| {
+                                    field.update(cx, |state, cx| {
+                                        let value = format!("{} {}", state.value(), path);
+                                        state.set_value(value, window, cx);
+                                    });
+                                })),
+                        );
+                    }
+                    panel = panel.child(links);
+                }
+            }
+            if operation.verb == "seat" && matches!(index, 3 | 4) {
+                if let Some(Page::Detail { continuity, .. }) = &drive.tasks {
+                    let mut edges = div().flex().flex_wrap().gap_1();
+                    let names = continuity
+                        .team
+                        .iter()
+                        .flat_map(|t| &t.roles)
+                        .map(|s| s.role.as_str());
+                    for (i, name) in std::iter::once("-").chain(names).enumerate() {
+                        if name == self.inputs[0].read(cx).value().as_ref() {
+                            continue;
+                        }
+                        let field = input.clone();
+                        let role = name.to_owned();
+                        edges = edges.child(
+                            styled_action_button(Button::new(("edge", index * 32 + i)))
+                                .child(role.clone())
+                                .on_click(cx.listener(move |_, _, window, cx| {
+                                    let value =
+                                        edge_choice(index == 4, &field.read(cx).value(), &role);
+                                    field.update(cx, |s, cx| s.set_value(value, window, cx));
+                                })),
+                        );
+                    }
+                    panel = panel.child(edges);
+                }
+            }
+            if matches!(operation.verb, "apply" | "compose") {
                 if let Some(Page::Detail { continuity, .. }) = &drive.tasks {
                     let keys = if index == 0 {
                         &continuity.patterns
@@ -267,11 +633,20 @@ impl Editor {
                         &continuity.guides
                     };
                     let mut choices = div().flex().flex_wrap().gap_1();
-                    for (i, key) in keys.iter().enumerate() {
+                    let mut options: Vec<_> = keys.iter().map(|k| (k.clone(), k.clone())).collect();
+                    if index == 0 {
+                        options.extend(
+                            continuity.methods.iter().flatten().map(|m| {
+                                (format!("Local · {}", m.label), format!("local:{}", m.id))
+                            }),
+                        );
+                    } else {
+                        options.push(("No product guide".into(), "-".into()));
+                    }
+                    for (i, (key, value)) in options.into_iter().enumerate() {
                         let input = input.clone();
-                        let value = key.clone();
                         choices = choices.child(
-                            styled_action_button(Button::new(("version", index * 20 + i)))
+                            styled_action_button(Button::new(("version", index * 100 + i)))
                                 .child(key.clone())
                                 .on_click(cx.listener(move |_, _, window, cx| {
                                     input
@@ -284,18 +659,21 @@ impl Editor {
             }
         }
         let inputs = self.inputs.clone();
-        let args = self.args.clone();
+
         let id = self.id.clone();
-        panel
+        div()
+            .flex()
+            .flex_col()
+            .gap_1()
             .child(
                 div()
                     .flex()
                     .gap_2()
                     .child(
                         action_button("task-confirm", "Confirm")
-                            .disabled(drive.directory_pending())
+                            .disabled(drive.directory_pending() || (choosing && args.is_empty()))
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                let values = if inputs.is_empty() {
+                                let mut values: Vec<String> = if inputs.is_empty() {
                                     args.clone()
                                 } else {
                                     inputs
@@ -303,6 +681,7 @@ impl Editor {
                                         .map(|input| input.read(cx).value().trim().to_owned())
                                         .collect()
                                 };
+                                operation.prepare(&args, &mut values);
                                 if let Some(d) = &mut this.drive {
                                     d.send(DriveAction::Tasks(Action::Change(
                                         id.clone(),
@@ -322,11 +701,45 @@ impl Editor {
                         },
                     ))),
             )
+            .child(panel)
             .into_any_element()
     }
 }
 
 impl Continuity {
+    pub(super) fn awaiting_reply(&self) -> bool {
+        self.flow
+            && self.delivery.is_none()
+            && self.cursors().0.is_none()
+            && (self
+                .bindings
+                .iter()
+                .any(|b| b.conversation.as_ref().is_some_and(|m| m.original))
+                || self
+                    .journal
+                    .as_ref()
+                    .is_some_and(Journal::waiting_for_agent))
+    }
+    fn solo(&self) -> bool {
+        self.team.as_ref().is_some_and(|team| team.roles.is_empty())
+            && self.bindings.iter().all(|b| b.role == "assistant")
+            && self.executions.iter().all(|e| e.role == "assistant")
+    }
+
+    fn can_prepare_folder(&self, role: &str) -> bool {
+        self.role_folders
+            && self.executions.iter().filter(|e| e.role == role).all(|e| {
+                e.workspace.folder && e.status.as_deref() == Some("inactive") && e.attempt.is_none()
+            })
+    }
+
+    pub(super) fn cursors(&self) -> (Option<&str>, Option<&str>) {
+        self.journal
+            .as_ref()
+            .map(|j| (j.before.as_deref(), j.older.as_deref()))
+            .unwrap_or_default()
+    }
+
     pub(super) fn target(&self, role: &str) -> Option<(String, String)> {
         let run = self
             .executions
@@ -344,6 +757,9 @@ impl Continuity {
         cx: &mut Context<Browser>,
     ) -> AnyElement {
         let mut panel = div().flex().flex_col().gap_2().py_2();
+        if self.journal.is_none() || !self.role_folders {
+            panel = panel.child("Some task actions are unavailable. Update Butler on this computer with remuda mod upgrade butler.");
+        }
         for warning in &self.warnings {
             panel = panel.child(div().text_color(rgb(0xeab96d)).child(warning.clone()));
         }
@@ -371,18 +787,143 @@ impl Continuity {
         if let Some(editor) = drive.task_editor.as_ref().filter(|e| e.id == id) {
             return panel.child(editor.render(drive, cx)).into_any_element();
         }
+        if let Some(thread) = &self.conversation {
+            return thread
+                .render(panel, open, self, &mut control, cx)
+                .into_any_element();
+        }
+        if let Some(proposal) = &self.proposal {
+            return proposal.render(panel, &mut control, cx).into_any_element();
+        }
+        if self.local_title {
+            panel = panel.child(control(
+                op("rename", "Rename on this computer", &["Private task name"]),
+                vec![title.to_owned()],
+                cx,
+            ));
+        }
+        if let Some(d) = &self.delivery {
+            panel = panel.child(d.request.clone());
+            let request = d.request.clone();
+            panel = panel.child(
+                action_button("task-copy-request", "Copy saved request").on_click(cx.listener(
+                    move |_, _, _, cx| {
+                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(request.clone()));
+                    },
+                )),
+            );
+            if d.ready && open {
+                panel = panel.child(control(DELIVER, vec![d.ticket.clone()], cx));
+            } else if d.failed {
+                panel=panel.child("Agent failed to start. Check installation and sign-in. Your request is saved here.");
+            } else {
+                panel=panel.child("Delivery unconfirmed. Refresh after startup or check the session and Inbox before retrying.");
+            }
+        }
+        for result in &self.outcomes {
+            panel = panel.child(result.clone());
+        }
         if open
-            && self.executions.is_empty()
-            && self.bindings.is_empty()
-            && self.team.as_ref().is_some_and(|t| t.roles.is_empty())
+            && self.restore_team
+            && self
+                .team
+                .as_ref()
+                .is_some_and(|t| t.roles.len() > 1 || t.roles.iter().any(|s| self.fresh(&s.role)))
         {
+            let fresh = self
+                .team
+                .iter()
+                .flat_map(|t| &t.roles)
+                .filter(|s| self.fresh(&s.role))
+                .map(|s| s.role.clone())
+                .collect();
+            panel = panel.child(control(restore::SELECT, fresh, cx));
+        }
+        if let Some(journal) = &self.journal {
+            panel = journal.render(panel, self, open, &mut control, cx);
+        }
+        if open && self.flow {
+            panel = panel.child(control(
+                op(
+                    "remember",
+                    "Save guidance on this computer",
+                    &[
+                        "Use for (e.g. Workshop)",
+                        "Only this instruction will be saved",
+                    ],
+                ),
+                vec![],
+                cx,
+            ));
+        }
+        if open && self.flow {
+            if let Some(version) = self
+                .team
+                .as_ref()
+                .filter(|team| {
+                    team.roles.len() == 2
+                        && team.roles.iter().all(|r| {
+                            r.peers == "-"
+                                && matches!(
+                                    (r.role.as_str(), r.report.as_str()),
+                                    ("assistant", "-") | ("reviewer", "assistant")
+                                )
+                        })
+                })
+                .and_then(|team| team.version.clone())
+            {
+                panel = panel.child(control(
+                    op(
+                        "method",
+                        "Save writer and reviewer",
+                        &["Name", "Writer instruction", "Reviewer instruction"],
+                    ),
+                    vec![
+                        "Write and review".into(),
+                        "Prepare a draft and revise it on request.".into(),
+                        "Check the selected draft and report corrections.".into(),
+                        version,
+                    ],
+                    cx,
+                ));
+            }
+        }
+        let solo = self.solo();
+        if open && solo && self.executions.is_empty() && self.bindings.is_empty() {
             panel = panel.child(control(
                 START,
                 vec![String::new(), "codex".into(), title.into()],
                 cx,
             ));
         }
-        if let Some(team) = &self.team {
+        let expanded = drive.team_options_for.as_deref() == Some(id);
+        if open {
+            let task = id.to_owned();
+            let label = if expanded {
+                if solo {
+                    "Hide team options"
+                } else {
+                    "Hide guidance"
+                }
+            } else {
+                if solo {
+                    "Team and guidance…"
+                } else {
+                    "Local guidance…"
+                }
+            };
+            panel = panel.child(
+                action_button("task-team-options", label)
+                    .disabled(drive.directory_pending())
+                    .on_click(cx.listener(move |browser, _, _, cx| {
+                        if let Some(drive) = &mut browser.drive {
+                            drive.team_options_for = (!expanded).then(|| task.clone());
+                        }
+                        cx.notify();
+                    })),
+            );
+        }
+        if let Some(team) = self.team.as_ref().filter(|_| !solo || expanded || !open) {
             if open {
                 let defaults = vec![
                     String::new(),
@@ -402,6 +943,39 @@ impl Continuity {
                         .child(control(NOTE, vec![], cx)),
                 );
             }
+            if let Some(lib) = self.library.as_ref().filter(|_| expanded) {
+                if open && !team.roles.is_empty() {
+                    panel=panel.child("Local guidance · product and process reach all roles. Role rules reach that role only.");
+                    let available = lib.iter().filter(|rule| {
+                        !team.guidance.iter().any(|r| r.scope == rule.scope)
+                            && rule
+                                .scope
+                                .strip_prefix("role:")
+                                .is_none_or(|role| team.roles.iter().any(|s| s.role == role))
+                    });
+                    for rule in team.guidance.iter().chain(available) {
+                        let used = team.guidance.iter().any(|r| r.id == rule.id);
+                        let label = format!("{} · {} · {}", rule.scope, rule.label, rule.body);
+                        panel = panel.child(label.clone()).child(control(
+                            op(
+                                "configure",
+                                if used {
+                                    "Remove from this task"
+                                } else {
+                                    "Use on next launch"
+                                },
+                                &[],
+                            ),
+                            vec![
+                                rule.id.clone(),
+                                team.version.clone().unwrap_or_else(|| "-".into()),
+                                label,
+                            ],
+                            cx,
+                        ));
+                    }
+                }
+            }
             if let Some(guide) = &team.instructions {
                 panel = panel
                     .child(format!(
@@ -420,8 +994,9 @@ impl Continuity {
             if !team.roles.is_empty() {
                 panel = panel.child("↑ Reports to     ↔ Collaborates with");
             }
-            for seat in &team.roles {
+            for (depth, seat) in team.hierarchy() {
                 let mut row = div()
+                    .ml(px(10.0 * depth.min(5) as f32))
                     .flex()
                     .flex_col()
                     .gap_1()
@@ -450,6 +1025,7 @@ impl Continuity {
                         seat.report.clone(),
                         seat.peers.clone(),
                         seat.prompt.clone(),
+                        seat.skill.clone().unwrap_or_default(),
                     ];
                     let dir = vec![
                         seat.role.clone(),
@@ -457,6 +1033,10 @@ impl Continuity {
                         seat.kind.clone(),
                         seat.model.clone(),
                     ];
+                    if self.can_prepare_folder(&seat.role) {
+                        row =
+                            row.child(control(FOLDER, vec![String::new(), seat.role.clone()], cx));
+                    }
                     row = row.child(
                         div()
                             .flex()
@@ -476,17 +1056,49 @@ impl Continuity {
                     .gap_1()
                     .child(control(PATTERN, vec![], cx))
                     .child(control(GUIDE, vec![], cx));
-                if !self.patterns.is_empty() && !self.guides.is_empty() {
+                if let Some(version) = team.version.as_ref().filter(|_| self.drafts) {
                     actions = actions.child(control(
-                        APPLY,
-                        vec![self.patterns[0].clone(), self.guides[0].clone()],
+                        op(
+                            "template",
+                            "Save team on this computer",
+                            &[
+                                "Team name",
+                                "Keep prompts for these roles · comma-separated, or - for none",
+                            ],
+                        ),
+                        vec![String::new(), "-".into(), version.clone()],
                         cx,
                     ));
+                }
+                let local = self
+                    .methods
+                    .iter()
+                    .flatten()
+                    .next()
+                    .map(|m| format!("local:{}", m.id));
+                if let Some(pattern) = self.patterns.first().cloned().or(local) {
+                    let action = if self.methods.is_some() {
+                        Operation {
+                            verb: "compose",
+                            label: "Preview team and product…",
+                            ..APPLY
+                        }
+                    } else {
+                        APPLY
+                    };
+                    actions = actions.child(control(action, vec![pattern, "-".into()], cx));
                 }
                 panel = panel.child(actions);
             }
         }
-        for binding in &self.bindings {
+        for (idx, binding) in self.bindings.iter().enumerate() {
+            if self.threads {
+                panel = panel.child(control(
+                    op("thread", "Assignment history", &[]),
+                    vec![binding.role.clone()],
+                    cx,
+                ));
+            }
             if let Some(message) = &binding.conversation {
                 panel = panel
                     .child(if message.original {
@@ -495,6 +1107,59 @@ impl Continuity {
                         "Latest message"
                     })
                     .child(message.text.clone());
+                if message.truncated {
+                    panel = panel.child("Excerpt only. Open Inbox for the full message.");
+                } else {
+                    let text = message.text.clone();
+                    panel = panel.child(
+                        styled_action_button(Button::new(("copy-message", idx)))
+                            .debug_selector(move || format!("task-copy-{idx}"))
+                            .child("Copy message")
+                            .on_click(cx.listener(move |_, _, _, cx| {
+                                cx.write_to_clipboard(gpui::ClipboardItem::new_string(
+                                    text.clone(),
+                                ));
+                            })),
+                    );
+                }
+                if open && self.flow && !message.truncated {
+                    panel = panel.child(control(
+                        op(
+                            "remember",
+                            "Reuse part of this message",
+                            &["Use for", "Edit to keep only the reusable instruction"],
+                        ),
+                        vec![String::new(), message.text.clone()],
+                        cx,
+                    ));
+                }
+                if let Some(journal) = self.journal.as_ref().filter(|_| open) {
+                    if let Some(source) = &message.source {
+                        if message.text.len() <= 4096 && !message.truncated {
+                            panel = panel.child(control(
+                                CHOOSE,
+                                journal.mail_choice(&binding.role, source),
+                                cx,
+                            ));
+                        }
+                        if self.drafts {
+                            panel = panel.child(control(
+                                EXCERPT,
+                                excerpt_args(&message.text, &journal.ticket, &binding.role, source),
+                                cx,
+                            ));
+                        }
+                    }
+                    let copy = Operation {
+                        label: "Use as private note",
+                        ..RECORD
+                    };
+                    panel = panel.child(control(
+                        copy,
+                        vec![message.text.clone(), journal.ticket.clone()],
+                        cx,
+                    ));
+                }
             }
             panel = panel
                 .child(format!("{} · assigned to {}", binding.role, binding.member))
@@ -510,6 +1175,16 @@ impl Continuity {
                 .child(format!("{} · {} / {}", run.role, w.kind, w.model))
                 .child(w.dir.clone())
                 .child(format!("{} · {}", w.branch, w.head));
+            if let Some(parent) = &run.launched_by {
+                row = row.child(format!("Supervisor at launch · {parent}"));
+            }
+            if run.changed {
+                row = row
+                    .child("Launch settings changed since the last run. Review before restarting.");
+            }
+            if let Some(reason) = &run.recovery {
+                row = row.child(reason.clone());
+            }
             if let Some(alias) = &run.last {
                 row = row.child(format!(
                     "{} · {}",
@@ -533,7 +1208,10 @@ impl Continuity {
                     .child(control(RECONCILE,vec![run.role.clone(),attempt.clone()],cx));
             } else if open && w.archived {
                 row = row.child(control(RESTORE, args, cx));
-            } else if let (true, Some(approval)) = (open, &run.approval) {
+            } else if let (true, Some(approval)) = (
+                open && run.recovery.is_none() && run.instance.is_none(),
+                &run.approval,
+            ) {
                 row = row.child(control(
                     RESUME,
                     vec![run.role.clone(), approval.clone()],
@@ -559,4 +1237,36 @@ fn continuing_requires_the_matching_live_execution() {
     assert!(change("b", RESUME, "assistant").target(&page).is_none());
     assert!(change("a", RESUME, "other").target(&page).is_none());
     assert!(change("a", NOTE, "assistant").target(&page).is_none());
+}
+
+#[test]
+fn collaboration_toggles_without_altering_the_manager() {
+    assert_eq!(edge_choice(false, "dev", "lead"), "lead");
+    assert_eq!(edge_choice(true, "dev", "lead"), "dev,lead");
+    assert_eq!(edge_choice(true, "dev,lead", "dev"), "lead");
+    assert_eq!(edge_choice(true, "lead", "lead"), "-");
+}
+
+#[test]
+fn ordinary_folders_require_capability_and_preserve_git_workspaces() {
+    assert!(!Continuity::default().can_prepare_folder("review"));
+    let state:Continuity=serde_json::from_str(r#"{"role_folders":true,"executions":[
+        {"role":"dev","revision":"1","status":"inactive","workspace":{"kind":"codex","dir":"repo","head":"abc","branch":"main","model":"default"}},
+        {"role":"lead","revision":"2","status":"running","workspace":{"kind":"codex","dir":"docs","head":"local","branch":"folder","model":"default","folder":true}}
+    ]}"#).unwrap();
+    assert!(!state.can_prepare_folder("dev"));
+    assert!(!state.can_prepare_folder("lead"));
+    assert!(state.can_prepare_folder("review"));
+}
+
+#[test]
+fn team_with_roles_stays_visible_before_any_agent_starts() {
+    let task: Continuity = serde_json::from_str(
+        r#"{"team":{"roles":[{
+        "role":"reviewer","kind":"codex","model":"default",
+        "report":"-","peers":"-","prompt":"Review"
+    }]}}"#,
+    )
+    .unwrap();
+    assert!(!task.solo());
 }
