@@ -354,6 +354,7 @@ enum DriveUpdate {
 struct Drive {
     task_target: Option<(String, String, std::time::Instant)>,
     task_editor: Option<task_space::continuity::Editor>,
+    team_options_for: Option<String>,
     task_title: Option<gpui::Entity<gpui_kit::base::input::InputState>>,
     tasks: Option<task_space::Page>,
     parked_tasks: Option<task_space::Page>,
@@ -390,6 +391,7 @@ impl Drive {
         Self {
             task_target: None,
             task_editor: None,
+            team_options_for: None,
             task_title: None,
             tasks: None,
             parked_tasks: None,

@@ -566,6 +566,16 @@ mod tests {
             browser.select_drive(window, cx);
             browser
         });
+        assert!(cx.debug_bounds("task-seat-2").is_none());
+        if editor == "task-seat-2" {
+            for expanded in [true, false, true] {
+                let bounds = cx.debug_bounds("task-team-options").unwrap();
+                cx.simulate_click(bounds.center(), gpui::Modifiers::none());
+                cx.update(|window, app| window.draw(app).clear(app));
+                assert_eq!(cx.debug_bounds(editor).is_some(), expanded);
+                assert!(commands.try_recv().is_err());
+            }
+        }
         for key in [editor, "task-cancel"] {
             let bounds = cx
                 .debug_bounds(key)
