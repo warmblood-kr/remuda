@@ -19,6 +19,13 @@ pub struct InboxRoutes {
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum InboxOp {
+    /// Inspect the received mail for a catalog instance on the destination node.
+    SessionInbox {
+        session: String,
+        instance_id: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        before_seq: Option<u64>,
+    },
     List {
         session: String,
         instance_id: String,
@@ -159,7 +166,8 @@ pub struct ThreadMember {
 impl InboxOp {
     pub fn is_write(&self) -> bool {
         match self {
-            Self::List { .. }
+            Self::SessionInbox { .. }
+            | Self::List { .. }
             | Self::Archive { .. }
             | Self::History { .. }
             | Self::Open { .. }
@@ -175,6 +183,7 @@ impl InboxOp {
 impl std::fmt::Debug for InboxOp {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter.write_str(match self {
+            Self::SessionInbox { .. } => "InboxOp::SessionInbox",
             Self::List { .. } => "InboxOp::List",
             Self::Archive { .. } => "InboxOp::Archive",
             Self::History { .. } => "InboxOp::History",

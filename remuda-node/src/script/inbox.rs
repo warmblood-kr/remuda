@@ -71,6 +71,14 @@ fn valid_group_recipients(recipients: &[GroupRecipient]) -> bool {
 pub(super) fn validate(operation: &InboxOp) -> Result<(), String> {
     let valid = match operation {
         InboxOp::ScheduledMail { operation } => return operation.validate(),
+        InboxOp::SessionInbox {
+            session,
+            instance_id,
+            before_seq,
+        } => {
+            valid_target(session, instance_id, None)
+                && before_seq.is_none_or(|cursor| cursor > 0 && valid_cursor(cursor))
+        }
         InboxOp::List {
             session,
             instance_id,
@@ -282,7 +290,9 @@ pub(super) fn run(
             "Butler managed threads are unavailable",
         ));
     }
-    let name = if matches!(operation, InboxOp::ScheduledMail { .. }) {
+    let name = if matches!(operation, InboxOp::SessionInbox { .. }) {
+        "_butler_session_inbox"
+    } else if matches!(operation, InboxOp::ScheduledMail { .. }) {
         "_butler_workspace_schedule"
     } else if let Some(scope) = scope {
         scope.hook()
@@ -291,6 +301,11 @@ pub(super) fn run(
     };
     let hook: Option<Function> = remuda.get(name)?;
     let hook = hook.ok_or_else(|| {
+        if matches!(operation, InboxOp::SessionInbox { .. }) {
+            return mlua::Error::runtime(
+                "Upgrade Butler on the selected node to view session inboxes.",
+            );
+        }
         let feature = if matches!(operation, InboxOp::ScheduledMail { .. }) {
             "schedules"
         } else {

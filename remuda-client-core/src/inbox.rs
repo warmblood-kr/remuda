@@ -66,6 +66,43 @@ pub trait Inbox: Send + Sync {
 
 pub use crate::new_request_id;
 
+/// Read the exact catalog instance at its storage node. The gateway and the
+/// operator's Chat mailbox routing never determine which mailbox to inspect.
+pub fn session_inbox_page(
+    inbox: &dyn Inbox,
+    selection: &Selection,
+    before_seq: Option<u64>,
+) -> io::Result<Page> {
+    let operation = InboxOp::SessionInbox {
+        session: selection.name.clone(),
+        instance_id: selection.instance.clone(),
+        before_seq,
+    };
+    let response = match selection.peer.as_deref() {
+        Some(node) => inbox.request_at(node, operation, None),
+        None => inbox.request(operation),
+    }?;
+    match response {
+        Response::Value(payload) => serde_json::from_str(&payload).map_err(io::Error::other),
+        Response::RateLimited => Err(io::Error::new(io::ErrorKind::WouldBlock, "Inbox is busy. Try again.")),
+        Response::Error(reason) if reason.contains("unknown variant `session_inbox`")
+            || reason.contains("untagged enum Relay") =>
+        {
+            Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "Session Inbox requires an updated Remuda daemon on the target node and its gateway.",
+            ))
+        }
+        Response::Error(reason) if reason.contains("access denied")
+            || reason.contains("requires the local operator") =>
+        {
+            Err(io::Error::new(io::ErrorKind::PermissionDenied, "Session inbox access denied."))
+        }
+        Response::Error(reason) => Err(io::Error::other(reason)),
+        _ => Err(io::Error::other("Could not load the session inbox.")),
+    }
+}
+
 pub fn decode_routes(response: Response) -> io::Result<InboxRoutes> {
     match response {
         Response::Value(routes) => serde_json::from_str(&routes).map_err(io::Error::other),
