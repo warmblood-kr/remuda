@@ -5,6 +5,7 @@ use serde::Deserialize;
 #[derive(Default, Deserialize)]
 #[serde(default)]
 pub(crate) struct Continuity {
+    flow: bool,
     role_folders: bool,
     restore_team: bool,
     #[serde(skip)]
@@ -574,6 +575,20 @@ impl Continuity {
         }
         if let Some(journal) = &self.journal {
             panel = journal.render(panel, self, open, &mut control, cx);
+        }
+        if open && self.flow {
+            panel = panel.child(control(
+                op(
+                    "remember",
+                    "Save guidance on this computer",
+                    &[
+                        "Use for (e.g. Workshop)",
+                        "Only this instruction will be saved",
+                    ],
+                ),
+                vec![],
+                cx,
+            ));
         }
         let solo = self.solo();
         if open && solo && self.executions.is_empty() && self.bindings.is_empty() {

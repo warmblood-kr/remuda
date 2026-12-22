@@ -8,13 +8,21 @@ use gpui::Focusable;
 pub(super) enum Action {
     Index,
     Create(String),
-    Begin(String, String, String),
+    Begin(String, String, String, String),
     Change(String, continuity::Operation, Vec<String>),
     Upload(String, std::path::PathBuf),
     Inspect(String),
     Older(String, String),
     Complete(String),
     Reopen(String),
+}
+
+#[derive(serde::Deserialize)]
+pub(super) struct Choice {
+    id: String,
+    category: String,
+    label: String,
+    body: String,
 }
 
 #[derive(serde::Deserialize)]
@@ -29,6 +37,8 @@ pub(super) enum Page {
     Index {
         tasks: Vec<Item>,
         start_ticket: Option<String>,
+        #[serde(default)]
+        choices: Vec<Choice>,
     },
     Detail {
         id: String,
@@ -103,7 +113,7 @@ impl Action {
                 }
                 args.join(",")
             }
-            Self::Begin(ticket, kind, text) => {
+            Self::Begin(ticket, kind, text, rule) => {
                 if !matches!(kind.as_str(), "codex" | "claude" | "opencode")
                     || text.trim().is_empty()
                     || text.len() > 4096
@@ -111,8 +121,11 @@ impl Action {
                 {
                     return Err("Enter a request up to 4096 bytes.".into());
                 }
+                if rule != "-" {
+                    checked_id(rule)?;
+                }
                 format!(
-                    "'begin','{}','{}',{}",
+                    "'begin','{}','{}',{},'{rule}'",
                     checked_id(ticket)?,
                     kind,
                     remuda::mcp::lua_string(text)
@@ -338,12 +351,42 @@ impl Browser {
             Page::Index {
                 tasks,
                 start_ticket,
+                choices,
             } => {
                 if let Some(input) = &drive.task_title {
                     let input = input.clone();
                     list = list.child(crate::widgets::editing::text_field(&input, false));
                     if let Some(ticket) = start_ticket {
                         list=list.child("Start in a new local folder. Only a generic task name is published to Drive.");
+                        for (i, item) in choices
+                            .iter()
+                            .enumerate()
+                            .filter(|(_, item)| item.category == "rule")
+                        {
+                            let id = item.id.clone();
+                            let selected = drive.task_rule.as_ref() == Some(&id);
+                            list = list.child(
+                                styled_action_button(Button::new(("use-rule", i)))
+                                    .child(format!(
+                                        "{} · {}",
+                                        if selected {
+                                            "Remove for this request"
+                                        } else {
+                                            "Use guidance"
+                                        },
+                                        item.label
+                                    ))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        if let Some(d) = &mut this.drive {
+                                            d.task_rule = (!selected).then(|| id.clone());
+                                        }
+                                        cx.notify();
+                                    })),
+                            );
+                            if selected {
+                                list = list.child(item.body.clone());
+                            }
+                        }
                         for (key, label, kind) in [
                             ("begin-codex", "Start with Codex", "codex"),
                             ("begin-claude", "Claude Code", "claude"),
@@ -362,6 +405,9 @@ impl Browser {
                                                     ticket.clone(),
                                                     kind.into(),
                                                     request,
+                                                    d.task_rule
+                                                        .clone()
+                                                        .unwrap_or_else(|| "-".into()),
                                                 )));
                                             }
                                         }
