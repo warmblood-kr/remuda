@@ -712,7 +712,13 @@ impl Browser {
                     if path.split('/').any(|s| matches!(s, "" | "." | "..")) {
                         return None;
                     }
-                    Some((uri, format!("Reviewed copy · {path}")))
+                    let label = continuity
+                        .result
+                        .as_ref()
+                        .filter(|r| r.copy == *uri)
+                        .map(|r| format!("Chosen file · v{} · decision {}", r.version, r.decision))
+                        .unwrap_or_else(|| "Reviewed copy".to_owned());
+                    Some((uri, format!("{label} · {path}")))
                 });
                 let current = files.iter().rev().filter_map(|uri| {
                     Some((

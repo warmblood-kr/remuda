@@ -16,6 +16,8 @@ pub(crate) struct Continuity {
     pub(super) outcomes: Vec<String>,
     journal: Option<Journal>,
     warnings: Vec<String>,
+    versions: Vec<Artifact>,
+    pub(super) result: Option<Outcome>,
     pub(super) copies: Vec<String>,
     bindings: Vec<Binding>,
     team: Option<Team>,
@@ -31,6 +33,18 @@ pub(super) struct Delivery {
     pub(super) failed: bool,
 }
 pub(super) const DELIVER: Operation = op("deliver", "Deliver saved request", &[]);
+#[derive(Deserialize)]
+struct Artifact {
+    path: String,
+    version: String,
+    sha: String,
+}
+#[derive(Deserialize)]
+pub(super) struct Outcome {
+    pub(super) decision: String,
+    pub(super) copy: String,
+    pub(super) version: String,
+}
 mod journal;
 pub(super) mod restore;
 use journal::Journal;
@@ -414,6 +428,9 @@ impl Editor {
                 }
             }
         }
+        if operation.verb == "finish" {
+            panel=panel.child(format!("Keep this version with the chosen result on this computer? All task files will be archived on Drive. Sessions stay open.\n{} · v{}\n{}",args[1],args[2],args[3]));
+        }
         if operation.verb == "configure" {
             panel=panel.child(self.args[2].clone()).child("Changes future launches on this task only. Running roles keep their current instructions.");
         }
@@ -438,7 +455,10 @@ impl Editor {
         }
         if !choosing
             && operation.fields.is_empty()
-            && !matches!(operation.verb, "invite" | "approve" | "configure")
+            && !matches!(
+                operation.verb,
+                "invite" | "approve" | "configure" | "finish"
+            )
         {
             panel = panel.child(format!("Confirm {} for {}?", operation.label, self.args[0]));
         }
