@@ -505,7 +505,9 @@ impl Editor {
                                         .map(|input| input.read(cx).value().trim().to_owned())
                                         .collect()
                                 };
-                                if operation.verb == "adopt" {
+                                if operation.verb == "brief" {
+                                    values.splice(0..0, args[2..].iter().cloned());
+                                } else if operation.verb == "adopt" {
                                     if values[0].is_empty() {
                                         values[0] = "-".into();
                                     }

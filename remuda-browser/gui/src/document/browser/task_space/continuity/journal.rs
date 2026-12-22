@@ -243,6 +243,35 @@ impl Journal {
                 panel = panel.child(format!("Why · {}", latest.reason));
             }
             panel = panel.child(div().text_xs().child(format!("From note {}", latest.entry)));
+            if open {
+                if let Some(team) = task.team.as_ref().filter(|t| !t.roles.is_empty()) {
+                    panel = panel.child(control(
+                        op(
+                            "brief",
+                            "Continue from this version",
+                            &["Role", "Edit the excerpt and next step · invite separately"],
+                        ),
+                        vec![
+                            team.roles
+                                .iter()
+                                .find(|s| s.role == "assistant")
+                                .unwrap_or(&team.roles[0])
+                                .role
+                                .clone(),
+                            latest.result().to_owned(),
+                            self.ticket.clone(),
+                            latest.ticket.clone(),
+                        ],
+                        cx,
+                    ));
+                }
+            }
+            for previous in self.decisions.iter().flatten().skip(1) {
+                panel = panel.child(div().text_xs().child(format!(
+                    "Earlier choice · {} · {}",
+                    previous.entry, previous.reason
+                )));
+            }
         }
         if open && (running > 0 || self.pending > 0) {
             panel = panel.child(
@@ -411,6 +440,19 @@ impl Journal {
         }
         panel
     }
+}
+
+#[test]
+fn decision_keeps_the_selected_version_after_a_late_answer() {
+    let j:Journal=serde_json::from_value(serde_json::json!({
+ "ticket":"new","decisions":[{"ticket":"last","entry":"a","body":"2pm","reason":"calendar-2026"}],
+ "entries":[{"entry":"a","body":"2pm","review":{"role":"author","run":"b","invitation":"sent","answer":"3pm","accepted":1}}]
+ })).unwrap();
+    assert_eq!(j.decisions.as_ref().unwrap()[0].result(), "2pm");
+    let args = j.choice(&j.entries[0], "b");
+    assert_eq!(args, ["", "new", "a", "b", "last"]);
+    let preview = j.preview("adopt", &args).unwrap();
+    assert!(preview.contains("3pm") && !preview.contains("calendar-2026"));
 }
 
 #[test]
