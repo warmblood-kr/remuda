@@ -23,6 +23,8 @@ pub(crate) struct Continuity {
     team: Option<Team>,
     executions: Vec<Execution>,
     patterns: Vec<String>,
+    methods: Option<Vec<Method>>,
+    pub(super) proposal: Option<Proposal>,
     guides: Vec<String>,
 }
 #[derive(Deserialize)]
@@ -33,6 +35,16 @@ pub(super) struct Delivery {
     pub(super) failed: bool,
 }
 pub(super) const DELIVER: Operation = op("deliver", "Deliver saved request", &[]);
+#[derive(Deserialize)]
+struct Method {
+    id: String,
+    label: String,
+}
+#[derive(Deserialize)]
+pub(super) struct Proposal {
+    team: Team,
+    token: String,
+}
 #[derive(Deserialize)]
 struct Artifact {
     path: String,
@@ -551,7 +563,7 @@ impl Editor {
                     panel = panel.child(edges);
                 }
             }
-            if operation.verb == "apply" {
+            if matches!(operation.verb, "apply" | "compose") {
                 if let Some(Page::Detail { continuity, .. }) = &drive.tasks {
                     let keys = if index == 0 {
                         &continuity.patterns
@@ -559,11 +571,20 @@ impl Editor {
                         &continuity.guides
                     };
                     let mut choices = div().flex().flex_wrap().gap_1();
-                    for (i, key) in keys.iter().enumerate() {
+                    let mut options: Vec<_> = keys.iter().map(|k| (k.clone(), k.clone())).collect();
+                    if index == 0 {
+                        options.extend(
+                            continuity.methods.iter().flatten().map(|m| {
+                                (format!("Local · {}", m.label), format!("local:{}", m.id))
+                            }),
+                        );
+                    } else {
+                        options.push(("No product guide".into(), "-".into()));
+                    }
+                    for (i, (key, value)) in options.into_iter().enumerate() {
                         let input = input.clone();
-                        let value = key.clone();
                         choices = choices.child(
-                            styled_action_button(Button::new(("version", index * 20 + i)))
+                            styled_action_button(Button::new(("version", index * 100 + i)))
                                 .child(key.clone())
                                 .on_click(cx.listener(move |_, _, window, cx| {
                                     input
@@ -722,6 +743,37 @@ impl Continuity {
         };
         if let Some(editor) = drive.task_editor.as_ref().filter(|e| e.id == id) {
             return panel.child(editor.render(drive, cx)).into_any_element();
+        }
+        if let Some(proposal) = &self.proposal {
+            let team = &proposal.team;
+            let pattern = team.pattern.clone().unwrap_or_default();
+            let guide = team.guide.clone().unwrap_or_else(|| "-".into());
+            panel = panel
+                .child("Review for future launches · existing sessions and folders stay in place")
+                .child(format!("Team · {pattern} / Product · {guide}"));
+            if let Some(text) = &team.instructions {
+                panel = panel.child(text.clone());
+            }
+            for (_, seat) in team.hierarchy() {
+                panel = panel
+                    .child(format!(
+                        "{} · {} / {} · ↑ {} · ↔ {} · skill {}",
+                        seat.role,
+                        seat.kind,
+                        seat.model,
+                        seat.report,
+                        seat.peers,
+                        seat.skill.as_deref().unwrap_or("none")
+                    ))
+                    .child(seat.prompt.clone());
+            }
+            panel = panel
+                .child(control(
+                    op("apply", "Use reviewed settings", &[]),
+                    vec![pattern, guide, proposal.token.clone()],
+                    cx,
+                ))
+                .child("Refresh to discard this preview. No sessions have been started.");
         }
         if self.local_title {
             panel = panel.child(control(
@@ -984,16 +1036,23 @@ impl Continuity {
                     .gap_1()
                     .child(control(PATTERN, vec![], cx))
                     .child(control(GUIDE, vec![], cx));
-                if !self.patterns.is_empty() && (!self.guides.is_empty() || self.journal.is_some())
-                {
-                    actions = actions.child(control(
-                        APPLY,
-                        vec![
-                            self.patterns[0].clone(),
-                            self.guides.first().cloned().unwrap_or_else(|| "-".into()),
-                        ],
-                        cx,
-                    ));
+                let local = self
+                    .methods
+                    .iter()
+                    .flatten()
+                    .next()
+                    .map(|m| format!("local:{}", m.id));
+                if let Some(pattern) = self.patterns.first().cloned().or(local) {
+                    let action = if self.methods.is_some() {
+                        Operation {
+                            verb: "compose",
+                            label: "Preview team and product…",
+                            ..APPLY
+                        }
+                    } else {
+                        APPLY
+                    };
+                    actions = actions.child(control(action, vec![pattern, "-".into()], cx));
                 }
                 panel = panel.child(actions);
             }

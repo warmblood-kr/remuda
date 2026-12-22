@@ -249,6 +249,7 @@ impl Action {
                     )?;
                     Self::Inspect(id).request()?
                 }
+                Self::Change(_, op, _) if op.verb == "compose" => result,
                 Self::Change(id, _, _) | Self::Complete(id) | Self::Reopen(id) => {
                     Self::Inspect(id).request()?
                 }
@@ -331,6 +332,7 @@ impl Drive {
             || self.error.is_some()
             || self.task_editor.is_some()
             || self.pending_action().is_some()
+            || continuity.proposal.is_some()
             || !continuity.awaiting_reply()
         {
             return;
