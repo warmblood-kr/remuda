@@ -1,7 +1,7 @@
 //! The operator selects seats. Each launch still has its own deadline and approval.
 use super::*;
 
-pub(crate) const SELECT: Operation = op("select-team", "Resume selected roles", &[]);
+pub(crate) const SELECT: Operation = op("select-team", "Start or resume team…", &[]);
 #[cfg(any(test, not(any(target_os = "ios", target_os = "android"))))]
 pub(crate) const ACTIVATE: Operation = op("activate", "Continue", &[]);
 
@@ -17,6 +17,13 @@ impl Continuity {
         })
     }
 
+    pub(super) fn fresh(&self, role: &str) -> bool {
+        self.fresh_team
+            && self.team.as_ref().is_some_and(|t| t.version.is_some())
+            && !self.executions.iter().any(|r| r.role == role)
+            && !self.bindings.iter().any(|b| b.role == role)
+    }
+
     pub(super) fn selections(&self, selected: &[String]) -> Vec<String> {
         let Some(team) = &self.team else {
             return Vec::new();
@@ -26,6 +33,9 @@ impl Continuity {
             .filter_map(|(_, seat)| {
                 if !selected.contains(&seat.role) {
                     return None;
+                }
+                if self.fresh(&seat.role) {
+                    return Some([seat.role.clone(), team.version.clone()?, "fresh".into()]);
                 }
                 let run = self.available(&seat.role)?;
                 Some([
@@ -53,7 +63,8 @@ impl Continuity {
             panel = panel.child(format!("{} · {} · {}", rule.scope, rule.label, rule.body));
         }
         for (i, (_, seat)) in team.hierarchy().into_iter().enumerate() {
-            let Some(run) = self.available(&seat.role) else {
+            let run = self.available(&seat.role);
+            if run.is_none() && !self.fresh(&seat.role) {
                 let state = self.executions.iter().find(|e| e.role == seat.role);
                 let reason = match state {
                     Some(e) if e.instance.is_some() => "Already running",
@@ -70,8 +81,8 @@ impl Continuity {
                 "{} {} · {} / {} · reports to {}",
                 if active { "✓" } else { "+" },
                 role,
-                run.workspace.kind,
-                run.workspace.model,
+                seat.kind,
+                seat.model,
                 if seat.report == "-" {
                     "Butler"
                 } else if selected.contains(&seat.report)
@@ -105,7 +116,15 @@ impl Continuity {
                             }
                         })),
                 )
-                .child(run.workspace.dir.clone())
+                .child(run.map_or_else(
+                    || "New local folder · not a sandbox".into(),
+                    |r| r.workspace.dir.clone(),
+                ))
+                .child(format!(
+                    "Collaborators · {} · Skill · {}",
+                    seat.peers,
+                    seat.skill.as_deref().unwrap_or("none")
+                ))
                 .child(seat.prompt.clone());
             if let Some(binding) = self.bindings.iter().find(|b| b.role == seat.role) {
                 panel = panel.child(binding.summary.clone());
@@ -129,4 +148,17 @@ fn selected_seats_follow_reporting_order_and_skip_active_runs() {
     );
     assert_eq!(team.selections(&["dev".into()]), ["dev", "token", "-"]);
     assert!(team.selections(&[]).is_empty());
+}
+
+#[test]
+fn new_team_uses_snapshot_and_keeps_existing_bindings() {
+    let team:Continuity=serde_json::from_value(serde_json::json!({
+  "fresh_team":true,
+  "team":{"version":"v1","roles":([("dev","lead"),("assigned","lead"),("lead","-")].map(|(role,report)|serde_json::json!({"role":role,"report":report,"peers":"-","kind":"codex","model":"default","prompt":"test"})))},
+  "bindings":[{"role":"assigned","member":"someone","summary":"private"}]
+ })).unwrap();
+    assert_eq!(
+        team.selections(&["assigned".into(), "dev".into(), "lead".into()]),
+        ["lead", "v1", "fresh", "dev", "v1", "fresh"]
+    );
 }

@@ -9,6 +9,7 @@ pub(crate) struct Continuity {
     library: Option<Vec<Rule>>,
     pub(super) delivery: Option<Delivery>,
     role_folders: bool,
+    fresh_team: bool,
     restore_team: bool,
     #[serde(skip)]
     pub(super) outcomes: Vec<String>,
@@ -73,6 +74,7 @@ struct Seat {
     report: String,
     peers: String,
     prompt: String,
+    skill: Option<String>,
 }
 #[derive(Deserialize)]
 struct Execution {
@@ -109,7 +111,11 @@ pub(crate) struct Operation {
     label: &'static str,
     fields: &'static [&'static str],
 }
-const fn op(verb: &'static str, label: &'static str, fields: &'static [&'static str]) -> Operation {
+pub(super) const fn op(
+    verb: &'static str,
+    label: &'static str,
+    fields: &'static [&'static str],
+) -> Operation {
     Operation {
         verb,
         label,
@@ -139,6 +145,7 @@ const SEAT: Operation = op(
         "Reports to",
         "Collaborators (comma separated)",
         "Role prompt",
+        "Required Drive skill name (optional)",
     ],
 );
 const FOLDER: Operation = op(
@@ -518,7 +525,11 @@ impl Editor {
                                         .map(|input| input.read(cx).value().trim().to_owned())
                                         .collect()
                                 };
-                                if operation.verb == "configure" {
+                                if operation.verb == "seat"
+                                    && values.last().is_some_and(String::is_empty)
+                                {
+                                    values.pop();
+                                } else if operation.verb == "configure" {
                                     values.truncate(2);
                                 } else if operation.verb == "brief" {
                                     values.splice(0..0, args[2..].iter().cloned());
@@ -650,7 +661,14 @@ impl Continuity {
             panel = panel.child(result.clone());
         }
         if open && self.restore_team && self.team.as_ref().is_some_and(|t| t.roles.len() > 1) {
-            panel = panel.child(control(restore::SELECT, vec![], cx));
+            let fresh = self
+                .team
+                .iter()
+                .flat_map(|t| &t.roles)
+                .filter(|s| self.fresh(&s.role))
+                .map(|s| s.role.clone())
+                .collect();
+            panel = panel.child(control(restore::SELECT, fresh, cx));
         }
         if let Some(journal) = &self.journal {
             panel = journal.render(panel, self, open, &mut control, cx);
@@ -830,6 +848,7 @@ impl Continuity {
                         seat.report.clone(),
                         seat.peers.clone(),
                         seat.prompt.clone(),
+                        seat.skill.clone().unwrap_or_default(),
                     ];
                     let dir = vec![
                         seat.role.clone(),

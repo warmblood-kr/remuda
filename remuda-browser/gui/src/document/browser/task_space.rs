@@ -164,7 +164,7 @@ impl Action {
         // Launch can wait for the agent readiness check. Background Task reads and launch
         // requests get a bounded deadline. A missing response never triggers replay.
         let result = if matches!(self, Self::Begin(..) | Self::Inspect(_) | Self::Index)
-            || matches!(self,Self::Change(_,op,_) if matches!(op.verb,"start"|"resume"|"pickup"|"activate"|"deliver"|"reviewer"))
+            || matches!(self,Self::Change(_,op,_) if matches!(op.verb,"start"|"resume"|"pickup"|"fresh"|"activate"|"deliver"|"reviewer"))
         {
             remuda_client_core::local::request_with_timeout(
                 remuda::distribution::BUILD_VERSION,
@@ -190,12 +190,26 @@ impl Action {
         }
         let mut outcomes = Vec::new();
         for args in roles {
-            let command = Self::Change(id.into(), continuity::restore::ACTIVATE, args.to_vec());
+            let command = if args[2] == "fresh" {
+                Self::Change(
+                    id.into(),
+                    continuity::op("fresh", "Start", &[]),
+                    args[..2].to_vec(),
+                )
+            } else {
+                Self::Change(id.into(), continuity::restore::ACTIVATE, args.to_vec())
+            };
             match command.request() {
                 Ok(alias) => outcomes.push(format!("{} · {alias}", args[0])),
                 Err(reason) => {
-                    outcomes.push(format!("{} · {reason} · Check this role before retrying. Later roles were not started.",args[0]));
-                    break;
+                    outcomes.push(format!(
+                        "{} · {reason} · Check this role before retrying.",
+                        args[0]
+                    ));
+                    if args[2] != "fresh" || reason.starts_with("Task result unavailable") {
+                        outcomes.push("Later roles were not started.".into());
+                        break;
+                    }
                 }
             }
         }
