@@ -7,15 +7,63 @@ pub(super) struct Journal {
     pub(super) before: Option<String>,
     #[serde(default)]
     pending: usize,
-    ticket: String,
+    #[serde(default)]
+    followups: bool,
+    pub(super) ticket: String,
     entries: Vec<Entry>,
 }
-#[derive(Deserialize)]
+#[derive(Deserialize, Default)]
 struct Entry {
+    evidence: Option<Evidence>,
+    question: Option<String>,
+    reply: Option<String>,
     review: Option<Review>,
     entry: String,
     body: String,
 }
+const APPROVE: Operation = op("approve", "Approve comparison", &[]);
+
+#[derive(Deserialize)]
+struct Evidence {
+    before: Log,
+    after: Log,
+    approved: bool,
+    ticket: String,
+}
+
+#[derive(Deserialize)]
+struct Log {
+    uri: String,
+    build: String,
+    environment: String,
+    procedure: String,
+    log: String,
+    result: String,
+    sha: String,
+}
+
+impl Evidence {
+    fn comparison(&self) -> String {
+        let describe = |log: &Log| {
+            format!(
+                "{} · {} · {}\n{}\n{} · {:.12}",
+                log.build, log.result, log.environment, log.log, log.uri, log.sha
+            )
+        };
+        format!(
+            "{} · {}\nBefore · {}\nAfter · {}",
+            if self.approved {
+                "Approved snapshot"
+            } else {
+                "Awaiting decision"
+            },
+            self.before.procedure,
+            describe(&self.before),
+            describe(&self.after)
+        )
+    }
+}
+
 #[derive(Deserialize)]
 struct Review {
     run: String,
@@ -87,11 +135,38 @@ impl Entry {
 }
 
 impl Journal {
-    pub(super) fn body(&self, key: &str) -> Option<&str> {
-        self.entries
-            .iter()
-            .find(|e| e.entry == key)
-            .map(|e| e.body.as_str())
+    pub(super) fn preview(&self, verb: &str, args: &[String]) -> Option<String> {
+        let (key, role) = match verb {
+            "approve" => {
+                let entry = self
+                    .entries
+                    .iter()
+                    .find(|e| Some(&e.entry) == args.first())?;
+                return Some(format!(
+                    "{}\n{}\n{}\nApproval records this comparison only. No deployment.",
+                    entry.body,
+                    entry.review.as_ref()?.answer,
+                    entry.evidence.as_ref()?.comparison()
+                ));
+            }
+            "pickup" => (args.get(1)?, args.first()?),
+            "invite" => (args.first()?, args.get(1)?),
+            "follow" => {
+                let item = self
+                    .entries
+                    .iter()
+                    .find(|e| Some(&e.entry) == args.get(2))?;
+                let review = item.review.as_ref()?;
+                return Some(format!("Save for {}. Nothing is sent until invited.\nPrevious question · {}\nPrevious answer · {}",review.role,item.body,review.answer));
+            }
+            _ => return None,
+        };
+        let item = self.entries.iter().find(|e| &e.entry == key)?;
+        let mut preview = format!("Share with {role} after acceptance?");
+        if let (Some(q), Some(a)) = (&item.question, &item.reply) {
+            preview.push_str(&format!("\nPrevious question · {q}\nPrevious answer · {a}"));
+        }
+        Some(format!("{preview}\nQuestion · {}", item.body))
     }
 
     pub(super) fn render(
@@ -135,16 +210,52 @@ impl Journal {
                     format!("{} · {}", r.role, r.status(active))
                 }
             };
+            if let (Some(q), Some(a)) = (&item.question, &item.reply) {
+                panel = panel.child(div().text_xs().child(format!("Following · {q} → {a}")));
+            }
             panel = panel
                 .child(div().text_xs().child(format!("{status} · {}", item.entry)))
                 .child(item.body.clone());
             if let Some(review) = &item.review {
                 if !review.answer.is_empty() {
                     panel = panel.child(format!("{} replied · {}", review.role, review.answer));
+                    if let Some(proof) = &item.evidence {
+                        panel = panel.child(proof.comparison());
+                        if open && !proof.approved {
+                            panel = panel.child(control(
+                                APPROVE,
+                                vec![item.entry.clone(), proof.ticket.clone()],
+                                cx,
+                            ));
+                        }
+                    }
+                    if open && self.followups {
+                        panel = panel.child(control(
+                            FOLLOW,
+                            vec![String::new(), self.ticket.clone(), item.entry.clone()],
+                            cx,
+                        ));
+                    }
                     continue;
                 }
             }
 
+            if let Some(review) = item.review.as_ref().filter(|_| open && self.followups) {
+                if let Some(run) = task.available(&review.role) {
+                    if let (Some(approval), Some(previous)) = (&run.approval, &run.previous) {
+                        panel = panel.child(control(
+                            PICKUP,
+                            vec![
+                                run.role.clone(),
+                                item.entry.clone(),
+                                approval.clone(),
+                                previous.clone(),
+                            ],
+                            cx,
+                        ));
+                    }
+                }
+            }
             for &target in &targets {
                 if !item.allows(open, target) {
                     continue;
@@ -177,6 +288,7 @@ fn reviews_follow_the_original_role_and_never_reinvite_the_same_run() {
         entry: "note".into(),
         body: "question".into(),
         review: None,
+        ..Default::default()
     };
     let offline = Target::Queue("dev");
     let next = Target::Invite("dev", "new");
@@ -212,4 +324,48 @@ fn offline_roles_precede_invitations_without_duplicating_live_roles() {
         targets(&task),
         [Target::Queue("lead"), Target::Invite("dev", "current")]
     );
+}
+
+#[test]
+fn followup_preview_is_scoped_to_the_selected_exchange() {
+    let journal: Journal = serde_json::from_str(
+        r#"{
+        "ticket":"fresh","followups":true,"entries":[
+        {"entry":"older","body":"private"},
+        {"entry":"next","body":"Try B","question":"Try A","reply":"failed",
+        "review":{"run":"current","role":"dev","accepted":1,"invitation":"sent","answer":"fixed"}}]
+    }"#,
+    )
+    .unwrap();
+    let pick = journal
+        .preview("pickup", &["dev".into(), "next".into()])
+        .unwrap();
+    assert!(pick.contains("Try A") && pick.contains("failed") && pick.contains("Try B"));
+    assert!(!pick.contains("private"));
+    let next = journal
+        .preview("follow", &["".into(), "fresh".into(), "next".into()])
+        .unwrap();
+    assert!(next.contains("Try B") && next.contains("fixed"));
+    assert!(!next.contains("Try A"));
+}
+
+#[test]
+fn decision_preview_identifies_both_builds_and_the_exact_answer() {
+    let log = |build: &str, result: &str| {
+        serde_json::json!({
+            "build":build, "environment":"win", "procedure":"install", "log":"output",
+            "uri":"remuda:///tasks/t/artifacts/x/test.json", "sha":"abc", "result":result,
+        })
+    };
+    let journal: Journal = serde_json::from_value(serde_json::json!({
+        "ticket":"next","entries":[{"entry":"entry","body":"verify",
+        "review":{"run":"run","role":"dev","accepted":1,"invitation":"sent","answer":"retested"},
+        "evidence":{"before":log("A","fail"),"after":log("B","pass"),"approved":false,"ticket":"proof"}}]
+    })).unwrap();
+    let text = journal
+        .preview("approve", &["entry".into(), "proof".into()])
+        .unwrap();
+    for expected in ["A · fail", "B · pass", "retested", "No deployment"] {
+        assert!(text.contains(expected));
+    }
 }

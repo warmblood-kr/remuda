@@ -6,6 +6,9 @@ use serde::Deserialize;
 #[serde(default)]
 pub(crate) struct Continuity {
     role_folders: bool,
+    restore_team: bool,
+    #[serde(skip)]
+    pub(super) outcomes: Vec<String>,
     journal: Option<Journal>,
     warnings: Vec<String>,
     pub(super) copies: Vec<String>,
@@ -16,6 +19,7 @@ pub(crate) struct Continuity {
     guides: Vec<String>,
 }
 mod journal;
+pub(super) mod restore;
 use journal::Journal;
 #[derive(Deserialize)]
 struct Binding {
@@ -49,6 +53,7 @@ struct Seat {
 }
 #[derive(Deserialize)]
 struct Execution {
+    previous: Option<String>,
     run: Option<String>,
     role: String,
     revision: String,
@@ -88,6 +93,12 @@ const fn op(verb: &'static str, label: &'static str, fields: &'static [&'static 
         fields,
     }
 }
+const PICKUP: Operation = op("pickup", "Resume and invite", &[]);
+const FOLLOW: Operation = op(
+    "follow",
+    "Ask a follow-up",
+    &["Next question · saved for this role until invited"],
+);
 const QUEUE: Operation = op("queue", "Save for review", &[]);
 const INVITE: Operation = op("invite", "Request review", &[]);
 const RECORD: Operation = op(
@@ -262,12 +273,20 @@ impl Editor {
             .border_color(rgb(theme().muted));
         let operation = self.operation;
         panel = panel.child(operation.label);
+        let choosing = operation.verb == restore::SELECT.verb;
+        let mut args = self.args.clone();
+        if choosing {
+            if let Some(Page::Detail { continuity, .. }) = &drive.tasks {
+                panel = continuity.chooser(panel, &self.args, cx);
+                args = continuity.selections(&self.args);
+            } else {
+                args.clear();
+            }
+        }
         if let Some(Page::Detail { continuity, .. }) = &drive.tasks {
-            if let Some(run) = continuity
-                .executions
-                .iter()
-                .find(|r| operation.fields.is_empty() && Some(&r.role) == self.args.first())
-            {
+            if let Some(run) = continuity.executions.iter().find(|r| {
+                !choosing && operation.fields.is_empty() && Some(&r.role) == self.args.first()
+            }) {
                 panel = panel.child(format!(
                     "{} · {} / {} · {} · {}",
                     run.role,
@@ -295,19 +314,10 @@ impl Editor {
                 self.args[1]
             ));
         }
-        if operation.verb == "invite" {
-            if let Some(Page::Detail { continuity, .. }) = &drive.tasks {
-                if let Some(body) = continuity
-                    .journal
-                    .as_ref()
-                    .and_then(|j| j.body(&self.args[0]))
-                {
-                    panel = panel
-                        .child(format!(
-                            "Share only this note with {} after acceptance?",
-                            self.args[1]
-                        ))
-                        .child(body.to_owned());
+        if let Some(Page::Detail { continuity, .. }) = &drive.tasks {
+            if let Some(journal) = &continuity.journal {
+                if let Some(preview) = journal.preview(operation.verb, &self.args) {
+                    panel = panel.child(preview);
                 }
             }
         }
@@ -319,7 +329,10 @@ impl Editor {
                 "Confirm the folder and request before starting. Only choose a folder you trust.",
             );
         }
-        if operation.fields.is_empty() && operation.verb != "invite" {
+        if !choosing
+            && operation.fields.is_empty()
+            && !matches!(operation.verb, "invite" | "approve")
+        {
             panel = panel.child(format!("Confirm {} for {}?", operation.label, self.args[0]));
         }
         for (index, (name, input)) in operation.fields.iter().zip(&self.inputs).enumerate() {
@@ -356,6 +369,29 @@ impl Editor {
                         .detach();
                     }),
                 ));
+            }
+            if operation.verb == "follow" {
+                if let Some(Page::Detail { files, .. }) = &drive.tasks {
+                    let mut links = div().flex().flex_wrap().gap_1();
+                    for (i, uri) in files.iter().enumerate() {
+                        let field = input.clone();
+                        let path = uri.clone();
+                        let name = uri.rsplit('/').take(2).collect::<Vec<_>>();
+                        let label =
+                            format!("Include {} · {:.10}", name[0], name.get(1).unwrap_or(&""));
+                        links = links.child(
+                            styled_action_button(Button::new(("include-file", i)))
+                                .child(label)
+                                .on_click(cx.listener(move |_, _, window, cx| {
+                                    field.update(cx, |state, cx| {
+                                        let value = format!("{} {}", state.value(), path);
+                                        state.set_value(value, window, cx);
+                                    });
+                                })),
+                        );
+                    }
+                    panel = panel.child(links);
+                }
             }
             if operation.verb == "seat" && matches!(index, 3 | 4) {
                 if let Some(Page::Detail { continuity, .. }) = &drive.tasks {
@@ -409,7 +445,7 @@ impl Editor {
             }
         }
         let inputs = self.inputs.clone();
-        let args = self.args.clone();
+
         let id = self.id.clone();
         div()
             .flex()
@@ -421,7 +457,7 @@ impl Editor {
                     .gap_2()
                     .child(
                         action_button("task-confirm", "Confirm")
-                            .disabled(drive.directory_pending())
+                            .disabled(drive.directory_pending() || (choosing && args.is_empty()))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 let mut values: Vec<String> = if inputs.is_empty() {
                                     args.clone()
@@ -431,7 +467,9 @@ impl Editor {
                                         .map(|input| input.read(cx).value().trim().to_owned())
                                         .collect()
                                 };
-                                if matches!(operation.verb, "record" | "folder") {
+                                if operation.verb == "follow" {
+                                    values.splice(0..0, args[1..].iter().cloned());
+                                } else if matches!(operation.verb, "record" | "folder") {
                                     values.insert(0, args[1].clone());
                                 }
                                 if let Some(d) = &mut this.drive {
@@ -496,6 +534,9 @@ impl Continuity {
         cx: &mut Context<Browser>,
     ) -> AnyElement {
         let mut panel = div().flex().flex_col().gap_2().py_2();
+        if self.journal.is_none() || !self.role_folders {
+            panel = panel.child("Some task actions are unavailable. Update Butler on this computer with remuda mod upgrade butler.");
+        }
         for warning in &self.warnings {
             panel = panel.child(div().text_color(rgb(0xeab96d)).child(warning.clone()));
         }
@@ -522,6 +563,12 @@ impl Continuity {
         };
         if let Some(editor) = drive.task_editor.as_ref().filter(|e| e.id == id) {
             return panel.child(editor.render(drive, cx)).into_any_element();
+        }
+        for result in &self.outcomes {
+            panel = panel.child(result.clone());
+        }
+        if open && self.restore_team && self.team.as_ref().is_some_and(|t| t.roles.len() > 1) {
+            panel = panel.child(control(restore::SELECT, vec![], cx));
         }
         if let Some(journal) = &self.journal {
             panel = journal.render(panel, self, open, &mut control, cx);
@@ -675,6 +722,17 @@ impl Continuity {
                         "Latest message"
                     })
                     .child(message.text.clone());
+                if let Some(journal) = self.journal.as_ref().filter(|_| open) {
+                    let copy = Operation {
+                        label: "Use as private note",
+                        ..RECORD
+                    };
+                    panel = panel.child(control(
+                        copy,
+                        vec![message.text.clone(), journal.ticket.clone()],
+                        cx,
+                    ));
+                }
             }
             panel = panel
                 .child(format!("{} · assigned to {}", binding.role, binding.member))

@@ -132,7 +132,8 @@ impl Action {
         };
         // Launch can wait for the agent readiness check. Only this background
         // request gets a longer deadline. A missing response never triggers replay.
-        let result = if matches!(self,Self::Change(_,op,_) if matches!(op.verb,"start"|"resume")) {
+        let result = if matches!(self,Self::Change(_,op,_) if matches!(op.verb,"start"|"resume"|"pickup"|"activate"))
+        {
             remuda_client_core::local::request_with_timeout(
                 remuda::distribution::BUILD_VERSION,
                 &remuda_client_core::ipc::socket_path("default"),
@@ -149,9 +150,40 @@ impl Action {
         }
     }
 
+    #[cfg(any(test, not(any(target_os = "ios", target_os = "android"))))]
+    fn resume_selected(id: &str, values: &[String]) -> Result<DriveResult, String> {
+        let (roles, remainder) = values.as_chunks::<3>();
+        if roles.is_empty() || roles.len() > 16 || !remainder.is_empty() {
+            return Err("Select prepared roles first.".into());
+        }
+        let mut outcomes = Vec::new();
+        for args in roles {
+            let command = Self::Change(id.into(), continuity::restore::ACTIVATE, args.to_vec());
+            match command.request() {
+                Ok(alias) => outcomes.push(format!("{} · {alias}", args[0])),
+                Err(reason) => {
+                    outcomes.push(format!("{} · {reason} · Check this role before retrying. Later roles were not started.",args[0]));
+                    break;
+                }
+            }
+        }
+        let body = Self::Inspect(id.into()).request()?;
+        let mut page: Page =
+            serde_json::from_str(&body).map_err(|_| "Refresh to check the team.")?;
+        if let Page::Detail { continuity, .. } = &mut page {
+            continuity.outcomes = outcomes;
+        }
+        Ok(DriveResult::Tasks(page))
+    }
+
     pub(super) fn run(self, source: &DriveSource) -> Result<DriveResult, String> {
         #[cfg(any(test, not(any(target_os = "ios", target_os = "android"))))]
         if matches!(source, DriveSource::Local) {
+            if let Self::Change(id, op, values) = &self {
+                if op.verb == continuity::restore::SELECT.verb {
+                    return Self::resume_selected(id, values);
+                }
+            }
             let result = self.request()?;
             let body = match self {
                 Self::Upload(id, path) => {
