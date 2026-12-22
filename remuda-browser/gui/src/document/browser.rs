@@ -353,6 +353,7 @@ enum DriveUpdate {
 
 struct Drive {
     watching: Option<u64>,
+    watch_count: u8,
     watch_due: Option<std::time::Instant>,
     task_target: Option<(String, String, std::time::Instant)>,
     task_editor: Option<task_space::continuity::Editor>,
@@ -394,6 +395,7 @@ impl Drive {
     ) -> Self {
         Self {
             watching: None,
+            watch_count: 0,
             watch_due: None,
             task_target: None,
             task_editor: None,
@@ -505,6 +507,7 @@ impl Drive {
                     self.task_more = false;
                     self.parked_tasks = None;
                     self.watch_due = None;
+                    self.watch_count = 0;
                     self.tasks = Some(page)
                 }
                 (
@@ -1336,10 +1339,10 @@ impl Browser {
         {
             match update {
                 DriveUpdate::Changed => {
- if let Some(d)=self.drive.as_mut().filter(|d| self.show_drive && d.task_title.is_none() && matches!(&d.tasks,Some(task_space::Page::Index{tasks,start_ticket:Some(_),..}) if tasks.is_empty())) {
- d.task_title=Some(cx.new(|cx|gpui_kit::base::input::InputState::new(window,cx).placeholder("What would you like to do?")));
- }
- }
+                    if let Some(drive) = self.drive.as_mut().filter(|_| self.show_drive) {
+                        drive.offer_first_task(window, cx);
+                    }
+                }
                 DriveUpdate::Document {
                     document,
                     foreground: true,

@@ -6,6 +6,7 @@ use serde::Deserialize;
 #[serde(default)]
 pub(crate) struct Continuity {
     flow: bool,
+    local_title: bool,
     library: Option<Vec<Rule>>,
     pub(super) delivery: Option<Delivery>,
     role_folders: bool,
@@ -42,6 +43,7 @@ struct Binding {
 }
 #[derive(Deserialize)]
 struct Conversation {
+    source: Option<String>,
     #[serde(default)]
     truncated: bool,
     text: String,
@@ -240,7 +242,16 @@ pub(super) fn method_preview(body: &str) -> Option<String> {
     Some(
         team.roles
             .into_iter()
-            .map(|r| format!("{} · {} / {} — {}", r.role, r.kind, r.model, r.prompt))
+            .map(|r| {
+                format!(
+                    "{} · {} / {} — {} · Skill {}",
+                    r.role,
+                    r.kind,
+                    r.model,
+                    r.prompt,
+                    r.skill.as_deref().unwrap_or("none")
+                )
+            })
             .collect::<Vec<_>>()
             .join("\n"),
     )
@@ -342,6 +353,16 @@ impl Editor {
                 if let Some(team) = &continuity.team {
                     if let Some(seat) = team.roles.iter().find(|s| s.role == run.role) {
                         panel = panel.child(seat.prompt.clone());
+                        if let Some(skill) = &seat.skill {
+                            panel = panel.child(format!("Required skill · {skill}"));
+                        }
+                        for rule in &team.guidance {
+                            if !rule.scope.starts_with("role:")
+                                || rule.scope.strip_prefix("role:") == Some(&run.role)
+                            {
+                                panel = panel.child(format!("{} · {}", rule.label, rule.body));
+                            }
+                        }
                     }
                     if let Some(g) = &team.instructions {
                         panel = panel.child(g.clone());
@@ -359,6 +380,34 @@ impl Editor {
             ));
         }
         if let Some(Page::Detail { continuity, .. }) = &drive.tasks {
+            if operation.verb == "invite" {
+                if let Some(run) = continuity
+                    .executions
+                    .iter()
+                    .find(|e| e.run.as_ref() == self.args.get(2))
+                {
+                    panel = panel.child(format!(
+                        "Recipient · {} · {} / {} · {} · {}",
+                        run.role,
+                        run.workspace.kind,
+                        run.workspace.model,
+                        run.workspace.dir,
+                        run.instance.as_deref().unwrap_or("Check session")
+                    ));
+                }
+            }
+            if operation.verb == "choose" {
+                if let Some(m) = continuity
+                    .bindings
+                    .iter()
+                    .filter_map(|b| b.conversation.as_ref())
+                    .find(|m| m.source.as_ref() == self.args.get(3))
+                {
+                    panel = panel
+                        .child(m.text.clone())
+                        .child("Kept on this computer. No message will be sent.");
+                }
+            }
             if let Some(journal) = &continuity.journal {
                 if let Some(preview) = journal.preview(operation.verb, &self.args) {
                     panel = panel.child(preview);
@@ -533,7 +582,7 @@ impl Editor {
                                     values.truncate(2);
                                 } else if operation.verb == "brief" {
                                     values.splice(0..0, args[2..].iter().cloned());
-                                } else if operation.verb == "adopt" {
+                                } else if matches!(operation.verb, "adopt" | "choose") {
                                     if values[0].is_empty() {
                                         values[0] = "-".into();
                                     }
@@ -578,7 +627,10 @@ impl Continuity {
                 .bindings
                 .iter()
                 .any(|b| b.conversation.as_ref().is_some_and(|m| m.original))
-                || self.journal.as_ref().is_some_and(|j| j.pending > 0))
+                || self
+                    .journal
+                    .as_ref()
+                    .is_some_and(Journal::waiting_for_agent))
     }
     fn solo(&self) -> bool {
         self.team.as_ref().is_some_and(|team| team.roles.is_empty())
@@ -647,8 +699,23 @@ impl Continuity {
         if let Some(editor) = drive.task_editor.as_ref().filter(|e| e.id == id) {
             return panel.child(editor.render(drive, cx)).into_any_element();
         }
+        if self.local_title {
+            panel = panel.child(control(
+                op("rename", "Rename on this computer", &["Private task name"]),
+                vec![title.to_owned()],
+                cx,
+            ));
+        }
         if let Some(d) = &self.delivery {
             panel = panel.child(d.request.clone());
+            let request = d.request.clone();
+            panel = panel.child(
+                action_button("task-copy-request", "Copy saved request").on_click(cx.listener(
+                    move |_, _, _, cx| {
+                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(request.clone()));
+                    },
+                )),
+            );
             if d.ready && open {
                 panel = panel.child(control(DELIVER, vec![d.ticket.clone()], cx));
             } else if d.failed {
@@ -660,7 +727,13 @@ impl Continuity {
         for result in &self.outcomes {
             panel = panel.child(result.clone());
         }
-        if open && self.restore_team && self.team.as_ref().is_some_and(|t| t.roles.len() > 1) {
+        if open
+            && self.restore_team
+            && self
+                .team
+                .as_ref()
+                .is_some_and(|t| t.roles.len() > 1 || t.roles.iter().any(|s| self.fresh(&s.role)))
+        {
             let fresh = self
                 .team
                 .iter()
@@ -728,12 +801,20 @@ impl Continuity {
             ));
         }
         let expanded = drive.team_options_for.as_deref() == Some(id);
-        if solo && open {
+        if open {
             let task = id.to_owned();
             let label = if expanded {
-                "Hide team options"
+                if solo {
+                    "Hide team options"
+                } else {
+                    "Hide guidance"
+                }
             } else {
-                "Team options"
+                if solo {
+                    "Team and guidance…"
+                } else {
+                    "Local guidance…"
+                }
             };
             panel = panel.child(
                 action_button("task-team-options", label)
@@ -746,7 +827,7 @@ impl Continuity {
                     })),
             );
         }
-        if let Some(team) = self.team.as_ref().filter(|_| !solo || expanded) {
+        if let Some(team) = self.team.as_ref().filter(|_| !solo || expanded || !open) {
             if open {
                 let defaults = vec![
                     String::new(),
@@ -766,7 +847,7 @@ impl Continuity {
                         .child(control(NOTE, vec![], cx)),
                 );
             }
-            if let Some(lib) = &self.library {
+            if let Some(lib) = self.library.as_ref().filter(|_| expanded) {
                 if open && !team.roles.is_empty() {
                     panel=panel.child("Local guidance · product and process reach all roles. Role rules reach that role only.");
                     let available = lib.iter().filter(|rule| {
@@ -929,6 +1010,17 @@ impl Continuity {
                     ));
                 }
                 if let Some(journal) = self.journal.as_ref().filter(|_| open) {
+                    if let Some(source) = &message.source {
+                        panel = panel.child(control(
+                            op(
+                                "choose",
+                                "Choose this Inbox reply",
+                                &["Why this version? (optional)"],
+                            ),
+                            journal.mail_choice(&binding.role, source),
+                            cx,
+                        ));
+                    }
                     let copy = Operation {
                         label: "Use as private note",
                         ..RECORD

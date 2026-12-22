@@ -6,7 +6,7 @@ pub(super) struct Journal {
     pub(super) older: Option<String>,
     pub(super) before: Option<String>,
     #[serde(default)]
-    pub(super) pending: usize,
+    pending: usize,
     #[serde(default)]
     followups: bool,
     pub(super) ticket: String,
@@ -15,6 +15,8 @@ pub(super) struct Journal {
 }
 #[derive(Deserialize)]
 struct Decision {
+    message: Option<String>,
+    author: Option<String>,
     ticket: String,
     entry: String,
     reason: String,
@@ -29,6 +31,7 @@ impl Decision {
 }
 #[derive(Deserialize, Default)]
 struct Entry {
+    decision: Option<String>,
     evidence: Option<Evidence>,
     question: Option<String>,
     reply: Option<String>,
@@ -95,14 +98,14 @@ impl Review {
         if self.run.is_empty() {
             return "Private · awaiting assignment";
         }
+        if self.invitation.is_empty() && self.accepted != 1 {
+            return "Delivery unknown · check Inbox";
+        }
         if !active {
             return "Execution ended · choose a replacement";
         }
         if self.accepted == 1 {
             return "Accepted · awaiting reply";
-        }
-        if self.invitation.is_empty() {
-            return "Delivery unknown · check Inbox";
         }
         "Invitation queued · waiting for acceptance"
     }
@@ -150,16 +153,36 @@ impl Entry {
 }
 
 impl Journal {
+    pub(super) fn waiting_for_agent(&self) -> bool {
+        self.entries.iter().any(|item| {
+            item.review
+                .as_ref()
+                .is_some_and(|r| r.answer.is_empty() && !r.invitation.is_empty())
+        })
+    }
+
+    pub(super) fn mail_choice(&self, role: &str, message: &str) -> Vec<String> {
+        vec![
+            String::new(),
+            self.ticket.clone(),
+            role.into(),
+            message.into(),
+            self.prior(),
+        ]
+    }
+    fn prior(&self) -> String {
+        self.decisions
+            .as_ref()
+            .and_then(|ds| ds.first())
+            .map_or_else(|| "-".into(), |d| d.ticket.clone())
+    }
     fn choice(&self, item: &Entry, run: &str) -> Vec<String> {
         vec![
             String::new(),
             self.ticket.clone(),
             item.entry.clone(),
             run.into(),
-            self.decisions
-                .as_ref()
-                .and_then(|ds| ds.first())
-                .map_or_else(|| "-".into(), |d| d.ticket.clone()),
+            self.prior(),
         ]
     }
     pub(super) fn preview(&self, verb: &str, args: &[String]) -> Option<String> {
@@ -236,13 +259,23 @@ impl Journal {
             panel = panel
                 .child(format!(
                     "Chosen result · {}",
-                    latest.role.as_deref().unwrap_or("your note")
+                    latest
+                        .role
+                        .as_deref()
+                        .or(latest.author.as_deref())
+                        .unwrap_or("your note")
                 ))
                 .child(latest.result().to_owned());
+            if let Some(source) = &latest.message {
+                panel = panel.child(format!("Inbox reply · {source}"));
+            }
             if latest.reason != "-" {
                 panel = panel.child(format!("Why · {}", latest.reason));
             }
-            panel = panel.child(div().text_xs().child(format!("From note {}", latest.entry)));
+            panel = panel.child(div().text_xs().child(format!(
+                "Decision {} · From note {}",
+                latest.ticket, latest.entry
+            )));
             if open {
                 if task.library.is_some() {
                     panel = panel.child(control(
@@ -313,6 +346,13 @@ impl Journal {
         }
         let targets = targets(task);
         for item in &self.entries {
+            if let Some(ticket) = &item.decision {
+                panel = panel.child(
+                    div()
+                        .text_xs()
+                        .child(format!("Continued from decision {ticket}")),
+                );
+            }
             let status = match &item.review {
                 None => "Private".to_owned(),
                 Some(r) => {
@@ -426,16 +466,14 @@ impl Journal {
             if let Some(review) = item.review.as_ref().filter(|_| open && self.followups) {
                 if let Some(run) = task.available(&review.role) {
                     if let (Some(approval), Some(previous)) = (&run.approval, &run.previous) {
-                        panel = panel.child(control(
-                            PICKUP,
-                            vec![
-                                run.role.clone(),
-                                item.entry.clone(),
-                                approval.clone(),
-                                previous.clone(),
-                            ],
-                            cx,
-                        ));
+                        let mut args = vec![run.role.clone(), approval.clone(), previous.clone()];
+                        let action = if item.decision.is_some() {
+                            op("activate", "Start role without sharing", &[])
+                        } else {
+                            args.insert(1, item.entry.clone());
+                            PICKUP
+                        };
+                        panel = panel.child(control(action, args, cx));
                     }
                 }
             }
