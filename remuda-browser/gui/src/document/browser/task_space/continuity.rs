@@ -15,49 +15,8 @@ pub(crate) struct Continuity {
     patterns: Vec<String>,
     guides: Vec<String>,
 }
-#[derive(Deserialize)]
-struct Journal {
-    older: Option<String>,
-    before: Option<String>,
-    #[serde(default)]
-    pending: usize,
-    ticket: String,
-    entries: Vec<Entry>,
-}
-#[derive(Deserialize)]
-struct Entry {
-    review: Option<Review>,
-    entry: String,
-    body: String,
-}
-#[derive(Deserialize)]
-struct Review {
-    run: String,
-    role: String,
-    invitation: String,
-    accepted: i64,
-    answer: String,
-}
-impl Review {
-    fn status(&self, active: bool) -> &str {
-        if !self.answer.is_empty() {
-            return "Answered";
-        }
-        if self.run.is_empty() {
-            return "Private · awaiting assignment";
-        }
-        if !active {
-            return "Execution ended · choose a replacement";
-        }
-        if self.accepted == 1 {
-            return "Accepted · awaiting reply";
-        }
-        if self.invitation.is_empty() {
-            return "Delivery unknown · check Inbox";
-        }
-        "Invitation queued · waiting for acceptance"
-    }
-}
+mod journal;
+use journal::Journal;
 #[derive(Deserialize)]
 struct Binding {
     role: String,
@@ -338,17 +297,17 @@ impl Editor {
         }
         if operation.verb == "invite" {
             if let Some(Page::Detail { continuity, .. }) = &drive.tasks {
-                if let Some(entry) = continuity
+                if let Some(body) = continuity
                     .journal
                     .as_ref()
-                    .and_then(|j| j.entries.iter().find(|e| e.entry == self.args[0]))
+                    .and_then(|j| j.body(&self.args[0]))
                 {
                     panel = panel
                         .child(format!(
                             "Share only this note with {} after acceptance?",
                             self.args[1]
                         ))
-                        .child(entry.body.clone());
+                        .child(body.to_owned());
                 }
             }
         }
@@ -565,95 +524,7 @@ impl Continuity {
             return panel.child(editor.render(drive, cx)).into_any_element();
         }
         if let Some(journal) = &self.journal {
-            let running = self
-                .executions
-                .iter()
-                .filter(|e| e.instance.is_some())
-                .count();
-            panel = panel.child(format!("{} unanswered · {running} active", journal.pending));
-            if open && (running > 0 || journal.pending > 0) {
-                panel = panel.child(
-                    "Completion pauses reviews. Review each session separately before closing it.",
-                );
-            }
-            if !open {
-                panel = panel.child("Reopening keeps your notes and does not start agents.");
-            }
-            if open {
-                panel = panel.child(control(
-                    RECORD,
-                    vec![String::new(), journal.ticket.clone()],
-                    cx,
-                ));
-            }
-            for item in &journal.entries {
-                let status = match &item.review {
-                    None => "Private".to_owned(),
-                    Some(r) => {
-                        let active = self
-                            .executions
-                            .iter()
-                            .any(|e| e.run.as_ref() == Some(&r.run));
-                        format!("{} · {}", r.role, r.status(active))
-                    }
-                };
-                panel = panel
-                    .child(div().text_xs().child(format!("{status} · {}", item.entry)))
-                    .child(item.body.clone());
-                if let Some(review) = &item.review {
-                    if !review.answer.is_empty() {
-                        panel = panel.child(format!("{} replied · {}", review.role, review.answer));
-                        continue;
-                    }
-                }
-                if !open {
-                    continue;
-                }
-                if item.review.is_none() {
-                    for seat in self.team.iter().flat_map(|t| &t.roles) {
-                        if !self
-                            .executions
-                            .iter()
-                            .any(|e| e.role == seat.role && e.run.is_some())
-                        {
-                            panel = panel.child(
-                                div()
-                                    .flex()
-                                    .flex_wrap()
-                                    .gap_1()
-                                    .child(seat.role.clone())
-                                    .child(control(
-                                        QUEUE,
-                                        vec![item.entry.clone(), seat.role.clone()],
-                                        cx,
-                                    )),
-                            );
-                        }
-                    }
-                }
-                for execution in &self.executions {
-                    let Some(run) = &execution.run else { continue };
-                    if item
-                        .review
-                        .as_ref()
-                        .is_some_and(|r| r.role != execution.role || r.run == *run)
-                    {
-                        continue;
-                    }
-                    panel = panel.child(
-                        div()
-                            .flex()
-                            .flex_wrap()
-                            .gap_1()
-                            .child(execution.role.clone())
-                            .child(control(
-                                INVITE,
-                                vec![item.entry.clone(), execution.role.clone(), run.clone()],
-                                cx,
-                            )),
-                    );
-                }
-            }
+            panel = journal.render(panel, self, open, &mut control, cx);
         }
         let solo = self.solo();
         if open && solo && self.executions.is_empty() && self.bindings.is_empty() {
