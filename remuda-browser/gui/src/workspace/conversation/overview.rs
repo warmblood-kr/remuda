@@ -1,7 +1,6 @@
 //! Workspace-wide thread navigation over the same mailbox history as Sessions.
 
-use super::{presentation, LocalGui, ThreadKey, ThreadOrigin};
-use crate::workspace::inbox_timestamp::LocalTimestamp;
+use super::{presentation, timestamp::LocalTimestamp, LocalGui, ThreadKey, ThreadOrigin};
 use crate::{theme::theme, widgets::FullName};
 use gpui::{div, prelude::*, px, rgb, AnyElement, Context, FocusHandle, Window};
 use gpui_kit::base::ScrollbarMode;

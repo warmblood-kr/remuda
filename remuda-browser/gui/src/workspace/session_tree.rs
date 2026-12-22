@@ -231,6 +231,10 @@ impl LocalGui {
             window.dismiss_virtual_keyboard();
             return true;
         }
+        if self.session_menu.take().is_some() {
+            cx.notify();
+            return true;
+        }
         if self.notification_panel_handles_back(window, cx) {
             if !self.dismiss_notification_reply(window, cx) {
                 self.close_notifications(window, cx);
@@ -1741,12 +1745,7 @@ impl Render for LocalGui {
             // Leave the PTY's plain Tab and Shift+Tab handling intact.
             .capture_key_down(cx.listener(move |this, event: &gpui::KeyDownEvent, window, cx| {
                 if event.keystroke.key == "escape" {
-                    if this.session_menu.take().is_some() {
-                        cx.stop_propagation();
-                        cx.notify();
-                        return;
-                    }
-                    if (this.notifications_can_go_back(window, cx) || this.schedules.active() || this.session_inbox.active()) && this.navigate_back(window, cx) {
+                    if (this.session_menu.is_some() || this.notifications_can_go_back(window, cx) || this.schedules.active() || this.session_inbox.active()) && this.navigate_back(window, cx) {
                         cx.stop_propagation();
                         return;
                     }

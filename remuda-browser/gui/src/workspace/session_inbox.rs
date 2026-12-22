@@ -132,14 +132,9 @@ impl LocalGui {
                         view.messages.extend(page.messages);
                     }
                     Err(error) => {
-                        view.error = Some(
-                            error
-                                .to_string()
-                                .split("\nstack traceback:")
-                                .next()
-                                .unwrap_or_default()
-                                .to_owned(),
-                        )
+                        let detail = error.to_string();
+                        let summary = detail.split("\nstack traceback:").next().unwrap_or(&detail);
+                        view.error = Some(summary.trim_start_matches("runtime error: ").to_owned());
                     }
                 }
                 cx.notify();

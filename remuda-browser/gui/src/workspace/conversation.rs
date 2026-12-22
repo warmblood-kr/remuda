@@ -14,7 +14,7 @@ mod roster;
 mod tests;
 
 use super::{
-    inbox_timestamp::LocalTimestamp,
+    inbox_timestamp as timestamp,
     session_tree::{action_button, action_control},
     LocalGui, Selection,
 };
@@ -3408,7 +3408,7 @@ fn conversation_messages(
             .children(page.messages.iter().map(|message| {
                 let id = message.message_id.clone();
                 let source = message.source.clone();
-                let timestamp = LocalTimestamp::new(&message.created_at);
+                let timestamp = timestamp::LocalTimestamp::new(&message.created_at);
                 let opened = timeline
                     .opened
                     .as_ref()

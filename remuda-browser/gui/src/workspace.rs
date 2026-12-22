@@ -2792,13 +2792,17 @@ mod tests {
         });
         cx.simulate_resize(gpui::size(px(1000.), px(650.)));
         let target = cx.debug_bounds("session-1").unwrap();
-        cx.simulate_event(gpui::MouseDownEvent {
+        let right_click = gpui::MouseDownEvent {
             button: gpui::MouseButton::Right,
             position: target.center(),
             modifiers: gpui::Modifiers::none(),
             click_count: 1,
             first_mouse: false,
-        });
+        };
+        cx.simulate_event(right_click.clone());
+        view.update_in(cx, |gui, window, cx| assert!(gui.navigate_back(window, cx)));
+        assert!(cx.debug_bounds("session-context-menu").is_none());
+        cx.simulate_event(right_click);
         let item = cx.debug_bounds("session-menu-open-inbox").unwrap();
         cx.simulate_click(item.center(), gpui::Modifiers::none());
         cx.run_until_parked();

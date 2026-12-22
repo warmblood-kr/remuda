@@ -1,9 +1,8 @@
 use super::{
-    action_button, group, inbox, message_action_button, message_body::MessageBody, Conversation,
-    LocalGui, ThreadKey,
+    action_button, group, inbox, message_action_button, message_body::MessageBody,
+    timestamp::LocalTimestamp, Conversation, LocalGui, ThreadKey,
 };
 use crate::theme::theme;
-use crate::workspace::inbox_timestamp::LocalTimestamp;
 use gpui_kit::{assets::IconName, base::ScrollbarMode};
 use remuda::document::decisions;
 
