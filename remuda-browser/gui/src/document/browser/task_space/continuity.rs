@@ -5,6 +5,8 @@ use serde::Deserialize;
 #[derive(Default, Deserialize)]
 #[serde(default)]
 pub(crate) struct Continuity {
+    flow: bool,
+    pub(super) delivery: Option<Delivery>,
     role_folders: bool,
     restore_team: bool,
     #[serde(skip)]
@@ -18,6 +20,14 @@ pub(crate) struct Continuity {
     patterns: Vec<String>,
     guides: Vec<String>,
 }
+#[derive(Deserialize)]
+pub(super) struct Delivery {
+    pub(super) ticket: String,
+    request: String,
+    pub(super) ready: bool,
+    pub(super) failed: bool,
+}
+pub(super) const DELIVER: Operation = op("deliver", "Deliver saved request", &[]);
 mod journal;
 pub(super) mod restore;
 use journal::Journal;
@@ -30,11 +40,14 @@ struct Binding {
 }
 #[derive(Deserialize)]
 struct Conversation {
+    #[serde(default)]
+    truncated: bool,
     text: String,
     original: bool,
 }
 #[derive(Default, Deserialize)]
 struct Team {
+    version: Option<String>,
     roles: Vec<Seat>,
     instructions: Option<String>,
     pattern_hash: Option<String>,
@@ -202,6 +215,20 @@ fn edge_choice(multiple: bool, current: &str, name: &str) -> String {
     }
 }
 
+pub(super) fn method_preview(body: &str) -> Option<String> {
+    let team: Team = serde_json::from_str(body).ok()?;
+    if team.roles.len() != 2 {
+        return None;
+    }
+    Some(
+        team.roles
+            .into_iter()
+            .map(|r| format!("{} · {} / {} — {}", r.role, r.kind, r.model, r.prompt))
+            .collect::<Vec<_>>()
+            .join("\n"),
+    )
+}
+
 impl Team {
     fn hierarchy(&self) -> Vec<(usize, &Seat)> {
         let mut result = Vec::new();
@@ -318,6 +345,17 @@ impl Editor {
             if let Some(journal) = &continuity.journal {
                 if let Some(preview) = journal.preview(operation.verb, &self.args) {
                     panel = panel.child(preview);
+                }
+            }
+        }
+        if operation.verb == "method" {
+            panel=panel.child("On this computer only. Writer → reviewer → writer for corrections → you. Only the role settings and instructions below are reused. No previous files or permissions.");
+            if let Some(Page::Detail { continuity, .. }) = &drive.tasks {
+                if let Some(team) = &continuity.team {
+                    for seat in &team.roles {
+                        panel =
+                            panel.child(format!("{} · {} / {}", seat.role, seat.kind, seat.model));
+                    }
                 }
             }
         }
@@ -467,7 +505,9 @@ impl Editor {
                                         .map(|input| input.read(cx).value().trim().to_owned())
                                         .collect()
                                 };
-                                if operation.verb == "follow" {
+                                if operation.verb == "method" {
+                                    values.push(args[3].clone());
+                                } else if operation.verb == "follow" {
                                     values.splice(0..0, args[1..].iter().cloned());
                                 } else if matches!(operation.verb, "record" | "folder") {
                                     values.insert(0, args[1].clone());
@@ -564,6 +604,16 @@ impl Continuity {
         if let Some(editor) = drive.task_editor.as_ref().filter(|e| e.id == id) {
             return panel.child(editor.render(drive, cx)).into_any_element();
         }
+        if let Some(d) = &self.delivery {
+            panel = panel.child(d.request.clone());
+            if d.ready && open {
+                panel = panel.child(control(DELIVER, vec![d.ticket.clone()], cx));
+            } else if d.failed {
+                panel=panel.child("Agent failed to start. Check installation and sign-in. Your request is saved here.");
+            } else {
+                panel=panel.child("Delivery unconfirmed. Refresh after startup or check the session and Inbox before retrying.");
+            }
+        }
         for result in &self.outcomes {
             panel = panel.child(result.clone());
         }
@@ -572,6 +622,52 @@ impl Continuity {
         }
         if let Some(journal) = &self.journal {
             panel = journal.render(panel, self, open, &mut control, cx);
+        }
+        if open && self.flow {
+            panel = panel.child(control(
+                op(
+                    "remember",
+                    "Save guidance on this computer",
+                    &[
+                        "Use for (e.g. Workshop)",
+                        "Only this instruction will be saved",
+                    ],
+                ),
+                vec![],
+                cx,
+            ));
+        }
+        if open && self.flow {
+            if let Some(version) = self
+                .team
+                .as_ref()
+                .filter(|team| {
+                    team.roles.len() == 2
+                        && team.roles.iter().all(|r| {
+                            r.peers == "-"
+                                && matches!(
+                                    (r.role.as_str(), r.report.as_str()),
+                                    ("assistant", "-") | ("reviewer", "assistant")
+                                )
+                        })
+                })
+                .and_then(|team| team.version.clone())
+            {
+                panel = panel.child(control(
+                    op(
+                        "method",
+                        "Save writer and reviewer",
+                        &["Name", "Writer instruction", "Reviewer instruction"],
+                    ),
+                    vec![
+                        "Write and review".into(),
+                        "Prepare a draft and revise it on request.".into(),
+                        "Check the selected draft and report corrections.".into(),
+                        version,
+                    ],
+                    cx,
+                ));
+            }
         }
         let solo = self.solo();
         if open && solo && self.executions.is_empty() && self.bindings.is_empty() {
@@ -713,7 +809,7 @@ impl Continuity {
                 panel = panel.child(actions);
             }
         }
-        for binding in &self.bindings {
+        for (idx, binding) in self.bindings.iter().enumerate() {
             if let Some(message) = &binding.conversation {
                 panel = panel
                     .child(if message.original {
@@ -722,6 +818,32 @@ impl Continuity {
                         "Latest message"
                     })
                     .child(message.text.clone());
+                if message.truncated {
+                    panel = panel.child("Excerpt only. Open Inbox for the full message.");
+                } else {
+                    let text = message.text.clone();
+                    panel = panel.child(
+                        styled_action_button(Button::new(("copy-message", idx)))
+                            .debug_selector(move || format!("task-copy-{idx}"))
+                            .child("Copy message")
+                            .on_click(cx.listener(move |_, _, _, cx| {
+                                cx.write_to_clipboard(gpui::ClipboardItem::new_string(
+                                    text.clone(),
+                                ));
+                            })),
+                    );
+                }
+                if open && self.flow && !message.truncated {
+                    panel = panel.child(control(
+                        op(
+                            "remember",
+                            "Reuse part of this message",
+                            &["Use for", "Edit to keep only the reusable instruction"],
+                        ),
+                        vec![String::new(), message.text.clone()],
+                        cx,
+                    ));
+                }
                 if let Some(journal) = self.journal.as_ref().filter(|_| open) {
                     let copy = Operation {
                         label: "Use as private note",

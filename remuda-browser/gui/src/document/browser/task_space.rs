@@ -8,12 +8,21 @@ use gpui::Focusable;
 pub(super) enum Action {
     Index,
     Create(String),
+    Begin(String, String, String, String),
     Change(String, continuity::Operation, Vec<String>),
     Upload(String, std::path::PathBuf),
     Inspect(String),
     Older(String, String),
     Complete(String),
     Reopen(String),
+}
+
+#[derive(serde::Deserialize)]
+pub(super) struct Choice {
+    id: String,
+    category: String,
+    label: String,
+    body: String,
 }
 
 #[derive(serde::Deserialize)]
@@ -27,6 +36,9 @@ pub(super) struct Item {
 pub(super) enum Page {
     Index {
         tasks: Vec<Item>,
+        start_ticket: Option<String>,
+        #[serde(default)]
+        choices: Vec<Choice>,
     },
     Detail {
         id: String,
@@ -101,6 +113,25 @@ impl Action {
                 }
                 args.join(",")
             }
+            Self::Begin(ticket, kind, text, rule) => {
+                if (!matches!(kind.as_str(), "codex" | "claude" | "opencode")
+                    && checked_id(kind).is_err())
+                    || text.trim().is_empty()
+                    || text.len() > 4096
+                    || text.contains('\0')
+                {
+                    return Err("Enter a request up to 4096 bytes.".into());
+                }
+                if rule != "-" {
+                    checked_id(rule)?;
+                }
+                format!(
+                    "'begin','{}','{}',{},'{rule}'",
+                    checked_id(ticket)?,
+                    kind,
+                    remuda::mcp::lua_string(text)
+                )
+            }
             Self::Create(title) => {
                 if title.trim().is_empty()
                     || title.len() > 240
@@ -130,9 +161,10 @@ impl Action {
             code: self.command()?,
             name: Some("=remuda mod command".into()),
         };
-        // Launch can wait for the agent readiness check. Only this background
-        // request gets a longer deadline. A missing response never triggers replay.
-        let result = if matches!(self,Self::Change(_,op,_) if matches!(op.verb,"start"|"resume"|"pickup"|"activate"))
+        // Launch can wait for the agent readiness check. Background Task reads and launch
+        // requests get a bounded deadline. A missing response never triggers replay.
+        let result = if matches!(self, Self::Begin(..) | Self::Inspect(_) | Self::Index)
+            || matches!(self,Self::Change(_,op,_) if matches!(op.verb,"start"|"resume"|"pickup"|"activate"|"deliver"|"reviewer"))
         {
             remuda_client_core::local::request_with_timeout(
                 remuda::distribution::BUILD_VERSION,
@@ -203,6 +235,37 @@ impl Action {
                 }
                 Self::Change(id, _, _) | Self::Complete(id) | Self::Reopen(id) => {
                     Self::Inspect(id).request()?
+                }
+                Self::Begin(ticket, ..) => {
+                    let id = checked_id(result.trim())?.to_owned();
+                    let inspect = Self::Inspect(id.clone());
+                    let deadline = std::time::Instant::now() + Duration::from_secs(42);
+                    loop {
+                        let body = inspect.request()?;
+                        let Ok(Page::Detail {
+                            id: actual,
+                            continuity,
+                            state,
+                            ..
+                        }) = serde_json::from_str(&body)
+                        else {
+                            break body;
+                        };
+                        let Some(d) = continuity.delivery else {
+                            break body;
+                        };
+                        if id != actual || state != "open" || d.ticket != ticket || d.failed {
+                            break body;
+                        }
+                        if d.ready {
+                            Self::Change(id, continuity::DELIVER, vec![ticket]).request()?;
+                            break inspect.request()?;
+                        }
+                        if std::time::Instant::now() >= deadline {
+                            break body;
+                        }
+                        std::thread::sleep(Duration::from_millis(850));
+                    }
                 }
                 Self::Create(_) => {
                     let id = checked_id(result.split_whitespace().next().unwrap_or_default())?;
@@ -318,31 +381,151 @@ impl Browser {
             .p_2()
             .text_sm();
         match page {
-            Page::Index { tasks } => {
+            Page::Index {
+                tasks,
+                start_ticket,
+                choices,
+            } => {
                 if let Some(input) = &drive.task_title {
                     let input = input.clone();
-                    list = list
-                        .child(crate::widgets::editing::text_field(&input, false))
-                        .child(
-                            action_button("task-create", "Create")
-                                .disabled(drive.directory_pending())
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    let name = input.read(cx).value().trim().to_owned();
-                                    if let Some(drive) = &mut this.drive {
-                                        drive.send(DriveAction::Tasks(Action::Create(name)));
+                    if matches!(
+                        drive.pending_action(),
+                        Some(DriveAction::Tasks(Action::Begin(..)))
+                    ) {
+                        list = list.child("Starting your task… Waiting for agent registration.");
+                    }
+                    list = list.child(
+                        div()
+                            .flex_none()
+                            .h(px(38.))
+                            .child(crate::widgets::editing::text_field(&input, false)),
+                    );
+                    if let Some(ticket) = start_ticket {
+                        list = list.child(
+                            "New local folder · Request stays out of the shared Drive title",
+                        );
+                        let more = drive.task_more;
+                        list = list.child(
+                            action_button(
+                                "task-settings",
+                                if more {
+                                    "Hide options"
+                                } else {
+                                    "Agent, guidance and team…"
+                                },
+                            )
+                            .on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    if let Some(d) = &mut this.drive {
+                                        d.task_more = !more
                                     }
                                     cx.notify();
-                                })),
+                                },
+                            )),
                         );
+                        for (i, item) in choices.iter().enumerate().filter(|(_, item)| {
+                            item.category == "rule"
+                                && (more || drive.task_rule.as_ref() == Some(&item.id))
+                        }) {
+                            let id = item.id.clone();
+                            let selected = drive.task_rule.as_ref() == Some(&id);
+                            list = list.child(
+                                styled_action_button(Button::new(("use-rule", i)))
+                                    .child(format!(
+                                        "{} · {}",
+                                        if selected {
+                                            "Remove for this request"
+                                        } else {
+                                            "Use guidance"
+                                        },
+                                        item.label
+                                    ))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        if let Some(d) = &mut this.drive {
+                                            d.task_rule = (!selected).then(|| id.clone());
+                                        }
+                                        cx.notify();
+                                    })),
+                            );
+                            if selected {
+                                list = list.child(item.body.clone());
+                            }
+                        }
+                        let launch = |button: Button, kind: String, cx: &mut Context<Browser>| {
+                            let ticket = ticket.clone();
+                            let field = input.clone();
+                            button
+                                .disabled(drive.directory_pending())
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    let request = field.read(cx).value().trim().to_owned();
+                                    if let Some(d) = &mut this.drive {
+                                        if !d.directory_pending() {
+                                            d.send(DriveAction::Tasks(Action::Begin(
+                                                ticket.clone(),
+                                                kind.clone(),
+                                                request,
+                                                d.task_rule.clone().unwrap_or_else(|| "-".into()),
+                                            )));
+                                        }
+                                    }
+                                    cx.notify();
+                                }))
+                        };
+                        for (key, label, kind) in [
+                            ("begin-codex", "Start with Codex", "codex"),
+                            ("begin-claude", "Claude Code", "claude"),
+                            ("begin-opencode", "OpenCode", "opencode"),
+                        ] {
+                            if more || kind == "codex" {
+                                list =
+                                    list.child(launch(action_button(key, label), kind.into(), cx));
+                            }
+                        }
+                        for (i, method) in choices
+                            .iter()
+                            .enumerate()
+                            .filter(|(_, item)| more && item.category == "method")
+                        {
+                            if let Some(preview) = continuity::method_preview(&method.body) {
+                                list=list.child(div().mt_2().child(preview))
+                                .child("Two new folders. Only the writer gets your request. Send a draft for review when ready.")
+                                .child(launch(styled_action_button(Button::new(("use-method",i))).child(format!("Start both · {}",method.label)),method.id.clone(),cx));
+                            }
+                        }
+                    }
+                    if start_ticket.is_none() || drive.task_more {
+                        list = list.child("Or publish the text as a shared Drive title without starting an agent").child(
+                        action_button("task-create", "Create shared title")
+                            .disabled(drive.directory_pending())
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                let name = input.read(cx).value().trim().to_owned();
+                                if let Some(drive) = &mut this.drive {
+                                    drive.send(DriveAction::Tasks(Action::Create(name)));
+                                }
+                                cx.notify();
+                            })),
+                    );
+                    }
                 } else {
                     bar = bar.child(
-                        action_button("new-task", "New")
+                        action_button("new-task", "New task")
                             .disabled(drive.directory_pending())
                             .on_click(cx.listener(|this, _, window, cx| {
                                 if let Some(drive) = &mut this.drive {
+                                    let quick = matches!(
+                                        drive.tasks,
+                                        Some(Page::Index {
+                                            start_ticket: Some(_),
+                                            ..
+                                        })
+                                    );
                                     let field = cx.new(|cx| {
                                         gpui_kit::base::input::InputState::new(window, cx)
-                                            .placeholder("Task title")
+                                            .placeholder(if quick {
+                                                "What would you like to do?"
+                                            } else {
+                                                "Task title"
+                                            })
                                     });
                                     field.read(cx).focus_handle(cx).focus(window, cx);
                                     drive.task_title = Some(field);
@@ -524,6 +707,26 @@ mod tests {
     }
 
     #[test]
+    fn a_private_request_requires_valid_choices_and_supports_old_indexes() {
+        let id = "01ARZ3NDEKTSV4RRFFQ69G5FAW";
+        let make = |agent: &str, rule: &str| {
+            Action::Begin(id.into(), agent.into(), "워크숍 'test'".into(), rule.into())
+        };
+        assert!(make("codex", "-").command().unwrap().contains("'begin'"));
+        assert!(make(id, id).command().is_ok());
+        assert!(make("unknown", id).command().is_err());
+        assert!(make("codex", "bad").command().is_err());
+        let old: Page = serde_json::from_str(r#"{"tasks":[]}"#).unwrap();
+        assert!(matches!(
+            old,
+            Page::Index {
+                start_ticket: None,
+                ..
+            }
+        ));
+    }
+
+    #[test]
     fn journal_pages_validate_both_keys_and_support_legacy_details() {
         let id = "01ARZ3NDEKTSV4RRFFQ69G5FAW";
         let key = "01ARZ3NDEKTSV4RRFFQ69G5FAX";
@@ -541,6 +744,56 @@ mod tests {
     }
 
     #[gpui::test]
+    fn new_task_submits_one_private_request(cx: &mut gpui::TestAppContext) {
+        cx.update(crate::widgets::init_kit);
+        let (actions, commands) = mpsc::sync_channel(2);
+        let (_reply, results) = mpsc::channel();
+        let ticket = "01ARZ3NDEKTSV4RRFFQ69G5FAW";
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            let mut browser = Browser::local(None, cx.focus_handle(), cx);
+            let mut drive = Drive::with_workers(
+                actions.clone(),
+                std::array::from_fn(|_| actions.clone()),
+                results,
+            );
+            drive.listings.insert(
+                None,
+                DriveListing {
+                    directory: None,
+                    entries: vec![],
+                    complete: true,
+                    next: None,
+                },
+            );
+            drive.tasks = Some(Page::Index {
+                tasks: vec![],
+                choices: vec![],
+                start_ticket: Some(ticket.into()),
+            });
+            browser.drive = Some(drive);
+            browser.select_drive(window, cx);
+            browser
+        });
+        let point = cx.debug_bounds("new-task").unwrap().center();
+        cx.simulate_click(point, gpui::Modifiers::none());
+        view.update_in(cx, |b, w, cx| {
+            let field = b.drive.as_ref().unwrap().task_title.clone().unwrap();
+            field.update(cx, |input, cx| input.set_value("워크숍 안내", w, cx));
+        });
+        cx.update(|w, app| w.draw(app).clear(app));
+        assert!(cx.debug_bounds("task-create").is_none());
+        let point = cx.debug_bounds("begin-codex").unwrap().center();
+        for _ in 0..2 {
+            cx.simulate_click(point, gpui::Modifiers::none());
+        }
+        assert!(
+            matches!(commands.try_recv().unwrap().1,DriveAction::Tasks(Action::Begin(key,agent,text,rule))
+            if key==ticket && agent=="codex" && text=="워크숍 안내" && rule=="-")
+        );
+        assert!(commands.try_recv().is_err());
+    }
+
+    #[gpui::test]
     fn task_space_complete_and_reopen(cx: &mut gpui::TestAppContext) {
         check_task_editor(cx, "task-seat-2");
     }
@@ -555,12 +808,19 @@ mod tests {
         check_task_editor(cx, "task-record-1");
     }
 
+    #[gpui::test]
+    fn copy_writer_reply_keeps_the_whole_draft(cx: &mut gpui::TestAppContext) {
+        check_task_editor(cx, "task-copy-0");
+    }
+
     fn check_task_editor(cx: &mut gpui::TestAppContext, editor: &'static str) {
         cx.update(crate::widgets::init_kit);
         let (actions, commands) = mpsc::sync_channel(1);
         let (reply, results) = mpsc::channel();
         let id = "01ARZ3NDEKTSV4RRFFQ69G5FAW";
-        let data = if editor == "task-record-1" {
+        let data = if editor == "task-copy-0" {
+            r#"{"team":{"roles":[]},"bindings":[{"role":"assistant","member":"writer","summary":"","conversation":{"text":"금요일\n2 PM workshop","original":false}}]}"#
+        } else if editor == "task-record-1" {
             r#"{"team":{"roles":[]},"journal":{"ticket":"01ARZ3NDEKTSV4RRFFQ69G5FAX","entries":[]}}"#
         } else {
             r#"{"team":{"roles":[]}}"#
@@ -598,6 +858,18 @@ mod tests {
             browser.select_drive(window, cx);
             browser
         });
+        if editor == "task-copy-0" {
+            let point = cx.debug_bounds(editor).unwrap().center();
+            cx.simulate_click(point, gpui::Modifiers::none());
+            cx.update(|_, app| {
+                assert_eq!(
+                    app.read_from_clipboard().and_then(|i| i.text()).as_deref(),
+                    Some("금요일\n2 PM workshop")
+                )
+            });
+            assert!(commands.try_recv().is_err());
+            return;
+        }
         assert!(cx.debug_bounds("task-seat-2").is_none());
         if editor == "task-seat-2" {
             for expanded in [true, false, true] {
