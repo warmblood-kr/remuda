@@ -114,7 +114,8 @@ impl Action {
                 args.join(",")
             }
             Self::Begin(ticket, kind, text, rule) => {
-                if !matches!(kind.as_str(), "codex" | "claude" | "opencode")
+                if (!matches!(kind.as_str(), "codex" | "claude" | "opencode")
+                    && checked_id(kind).is_err())
                     || text.trim().is_empty()
                     || text.len() > 4096
                     || text.contains('\0')
@@ -387,33 +388,43 @@ impl Browser {
                                 list = list.child(item.body.clone());
                             }
                         }
+                        let launch = |button: Button, kind: String, cx: &mut Context<Browser>| {
+                            let ticket = ticket.clone();
+                            let field = input.clone();
+                            button
+                                .disabled(drive.directory_pending())
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    let request = field.read(cx).value().trim().to_owned();
+                                    if let Some(d) = &mut this.drive {
+                                        if !d.directory_pending() {
+                                            d.send(DriveAction::Tasks(Action::Begin(
+                                                ticket.clone(),
+                                                kind.clone(),
+                                                request,
+                                                d.task_rule.clone().unwrap_or_else(|| "-".into()),
+                                            )));
+                                        }
+                                    }
+                                    cx.notify();
+                                }))
+                        };
                         for (key, label, kind) in [
                             ("begin-codex", "Start with Codex", "codex"),
                             ("begin-claude", "Claude Code", "claude"),
                             ("begin-opencode", "OpenCode", "opencode"),
                         ] {
-                            let ticket = ticket.clone();
-                            let field = input.clone();
-                            list = list.child(
-                                action_button(key, label)
-                                    .disabled(drive.directory_pending())
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        let request = field.read(cx).value().trim().to_owned();
-                                        if let Some(d) = &mut this.drive {
-                                            if !d.directory_pending() {
-                                                d.send(DriveAction::Tasks(Action::Begin(
-                                                    ticket.clone(),
-                                                    kind.into(),
-                                                    request,
-                                                    d.task_rule
-                                                        .clone()
-                                                        .unwrap_or_else(|| "-".into()),
-                                                )));
-                                            }
-                                        }
-                                        cx.notify();
-                                    })),
-                            );
+                            list = list.child(launch(action_button(key, label), kind.into(), cx));
+                        }
+                        for (i, method) in choices
+                            .iter()
+                            .enumerate()
+                            .filter(|(_, item)| item.category == "method")
+                        {
+                            if let Some(preview) = continuity::method_preview(&method.body) {
+                                list=list.child(div().mt_2().child(preview))
+                                .child("Two new folders. Only the writer gets your request. Send a draft for review when ready.")
+                                .child(launch(styled_action_button(Button::new(("use-method",i))).child(format!("Start both · {}",method.label)),method.id.clone(),cx));
+                            }
                         }
                         list = list.child(
                             "Or publish the text as a shared Drive title without starting an agent",

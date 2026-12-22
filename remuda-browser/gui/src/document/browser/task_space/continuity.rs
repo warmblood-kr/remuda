@@ -206,6 +206,20 @@ fn edge_choice(multiple: bool, current: &str, name: &str) -> String {
     }
 }
 
+pub(super) fn method_preview(body: &str) -> Option<String> {
+    let team: Team = serde_json::from_str(body).ok()?;
+    if team.roles.len() != 2 {
+        return None;
+    }
+    Some(
+        team.roles
+            .into_iter()
+            .map(|r| format!("{} · {} / {} — {}", r.role, r.kind, r.model, r.prompt))
+            .collect::<Vec<_>>()
+            .join("\n"),
+    )
+}
+
 impl Team {
     fn hierarchy(&self) -> Vec<(usize, &Seat)> {
         let mut result = Vec::new();
