@@ -11,6 +11,7 @@ pub(super) enum Action {
     Change(String, continuity::Operation, Vec<String>),
     Upload(String, std::path::PathBuf),
     Inspect(String),
+    Older(String, String),
     Complete(String),
     Reopen(String),
 }
@@ -51,6 +52,13 @@ fn checked_id(id: &str) -> Result<&str, String> {
 }
 
 impl Action {
+    fn inspect_at(id: &str, before: Option<&str>) -> Self {
+        match before {
+            Some(key) => Self::Older(id.into(), key.into()),
+            None => Self::Inspect(id.into()),
+        }
+    }
+
     pub(super) fn target(&self, page: &Page) -> Option<(String, String)> {
         let Self::Change(id, op, values) = self else {
             return None;
@@ -103,6 +111,9 @@ impl Action {
                 format!("'create',{}", remuda::mcp::lua_string(title))
             }
             Self::Index => "'browse'".into(),
+            Self::Older(id, before) => {
+                format!("'browse','{}','{}'", checked_id(id)?, checked_id(before)?)
+            }
             Self::Inspect(id) | Self::Upload(id, _) => format!("'browse','{}'", checked_id(id)?),
             Self::Complete(id) => format!("'complete','{}'", checked_id(id)?),
             Self::Reopen(id) => format!("'reopen','{}'", checked_id(id)?),
@@ -228,7 +239,11 @@ impl Browser {
         cx: &mut Context<Self>,
     ) -> Button {
         action_button(key, label)
-            .disabled(self.drive.as_ref().is_none_or(Drive::directory_pending))
+            .disabled(
+                self.drive
+                    .as_ref()
+                    .is_none_or(|drive| drive.directory_pending() || drive.task_editor.is_some()),
+            )
             .on_click(cx.listener(move |this, _, _, cx| {
                 if let Some(drive) = &mut this.drive {
                     drive.send(DriveAction::Tasks(action.clone()));
@@ -259,8 +274,12 @@ impl Browser {
                     })),
             )
             .child(self.task_button("task-index", "Tasks", Action::Index, cx));
+        let page_key = match page {
+            Page::Detail { continuity, .. } => continuity.cursors().0.unwrap_or("latest"),
+            Page::Index { .. } => "index",
+        };
         let mut list = div()
-            .id("task-list")
+            .id(gpui::SharedString::from(format!("task-list-{page_key}")))
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
@@ -338,14 +357,11 @@ impl Browser {
                 roles,
                 continuity,
             } => {
+                let (before, older) = continuity.cursors();
+                let refresh = Action::inspect_at(id, before);
                 bar = bar
                     .flex_wrap()
-                    .child(self.task_button(
-                        "task-refresh",
-                        "Refresh",
-                        Action::Inspect(id.clone()),
-                        cx,
-                    ))
+                    .child(self.task_button("task-refresh", "Refresh", refresh, cx))
                     .child(match state.as_str() {
                         "completed" => self.task_button(
                             "task-reopen",
@@ -361,6 +377,23 @@ impl Browser {
                         ),
                         _ => return div().child("Unknown task state").into_any_element(),
                     });
+                if before.is_some() {
+                    bar = bar.child(self.task_button(
+                        "task-latest",
+                        "Latest notes",
+                        Action::Inspect(id.clone()),
+                        cx,
+                    ));
+                    list = list.child("Earlier notes · unanswered count covers the whole task");
+                }
+                if let Some(cursor) = older {
+                    bar = bar.child(self.task_button(
+                        "task-older",
+                        "Older notes",
+                        Action::Older(id.clone(), cursor.into()),
+                        cx,
+                    ));
+                }
                 list = list
                     .child(div().child(title.clone()))
                     .child(
@@ -377,7 +410,7 @@ impl Browser {
                     )
                     .child(continuity.render(id, title, state == "open", drive, cx))
                     .child(div().mt_3().child(format!("Artifacts ({})", files.len())));
-                if state == "open" {
+                if state == "open" && drive.task_editor.is_none() {
                     list = list.child(
                         action_button("task-upload", "Add artifact")
                             .disabled(self.drive_picker_open || drive.directory_pending())
@@ -458,6 +491,23 @@ mod tests {
             .contains("'reopen'"));
     }
 
+    #[test]
+    fn journal_pages_validate_both_keys_and_support_legacy_details() {
+        let id = "01ARZ3NDEKTSV4RRFFQ69G5FAW";
+        let key = "01ARZ3NDEKTSV4RRFFQ69G5FAX";
+        let page = Action::inspect_at(id, Some(key)).command().unwrap();
+        assert!(page.contains(&format!("'browse','{id}','{key}'")));
+        assert!(Action::Older(id.into(), "bad'".into()).command().is_err());
+        assert!(Action::Older("../".into(), key.into()).command().is_err());
+        let old = continuity::Continuity::default();
+        assert_eq!(old.cursors(), (None, None));
+        let current: continuity::Continuity = serde_json::from_value(serde_json::json!({
+            "journal":{"ticket":id,"entries":[],"before":key,"older":id}
+        }))
+        .unwrap();
+        assert_eq!(current.cursors(), (Some(key), Some(id)));
+    }
+
     #[gpui::test]
     fn task_space_complete_and_reopen(cx: &mut gpui::TestAppContext) {
         check_task_editor(cx, "task-seat-2");
@@ -522,6 +572,12 @@ mod tests {
                 .unwrap_or_else(|| panic!("missing {key}"));
             cx.simulate_click(bounds.center(), gpui::Modifiers::none());
             cx.update(|window, app| window.draw(app).clear(app));
+            view.update_in(cx, |b, _, _| {
+                assert_eq!(
+                    b.drive.as_ref().unwrap().task_editor.is_some(),
+                    key != "task-cancel"
+                );
+            });
             assert!(commands.try_recv().is_err());
         }
         for (key, state) in [("task-complete", "completed"), ("task-reopen", "open")] {

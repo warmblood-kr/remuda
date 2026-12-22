@@ -16,6 +16,8 @@ pub(crate) struct Continuity {
 }
 #[derive(Deserialize)]
 struct Journal {
+    older: Option<String>,
+    before: Option<String>,
     #[serde(default)]
     pending: usize,
     ticket: String,
@@ -351,9 +353,12 @@ impl Editor {
             panel = panel.child(format!("Confirm {} for {}?", operation.label, self.args[0]));
         }
         for (index, (name, input)) in operation.fields.iter().zip(&self.inputs).enumerate() {
-            panel = panel
-                .child(div().text_xs().child(*name))
-                .child(crate::widgets::editing::text_field(input, false));
+            panel = panel.child(div().text_xs().child(*name)).child(
+                div()
+                    .flex_none()
+                    .h(px(36.))
+                    .child(crate::widgets::editing::text_field(input, false)),
+            );
             if operation.verb == "start" && index == 0 {
                 let field = input.clone();
                 panel = panel.child(action_button("task-folder", "Choose folder…").on_click(
@@ -436,7 +441,10 @@ impl Editor {
         let inputs = self.inputs.clone();
         let args = self.args.clone();
         let id = self.id.clone();
-        panel
+        div()
+            .flex()
+            .flex_col()
+            .gap_1()
             .child(
                 div()
                     .flex()
@@ -475,11 +483,19 @@ impl Editor {
                         },
                     ))),
             )
+            .child(panel)
             .into_any_element()
     }
 }
 
 impl Continuity {
+    pub(super) fn cursors(&self) -> (Option<&str>, Option<&str>) {
+        self.journal
+            .as_ref()
+            .map(|j| (j.before.as_deref(), j.older.as_deref()))
+            .unwrap_or_default()
+    }
+
     pub(super) fn target(&self, role: &str) -> Option<(String, String)> {
         let run = self
             .executions
