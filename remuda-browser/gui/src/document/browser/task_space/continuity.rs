@@ -325,6 +325,17 @@ impl Editor {
                 }
             }
         }
+        if operation.verb == "method" {
+            panel=panel.child("On this computer only. Writer → reviewer → writer for corrections → you. Only the role settings and instructions below are reused. No previous files or permissions.");
+            if let Some(Page::Detail { continuity, .. }) = &drive.tasks {
+                if let Some(team) = &continuity.team {
+                    for seat in &team.roles {
+                        panel =
+                            panel.child(format!("{} · {} / {}", seat.role, seat.kind, seat.model));
+                    }
+                }
+            }
+        }
         if operation.verb == "folder" {
             panel=panel.child(format!("Prepare a separate folder for {}. The agent will have access to this folder. Existing files stay in place. This does not start a session.", self.args[1]));
         }
@@ -471,7 +482,9 @@ impl Editor {
                                         .map(|input| input.read(cx).value().trim().to_owned())
                                         .collect()
                                 };
-                                if operation.verb == "follow" {
+                                if operation.verb == "method" {
+                                    values.push(args[3].clone());
+                                } else if operation.verb == "follow" {
                                     values.splice(0..0, args[1..].iter().cloned());
                                 } else if matches!(operation.verb, "record" | "folder") {
                                     values.insert(0, args[1].clone());
@@ -590,6 +603,38 @@ impl Continuity {
                 vec![],
                 cx,
             ));
+        }
+        if open && self.flow {
+            if let Some(version) = self
+                .team
+                .as_ref()
+                .filter(|team| {
+                    team.roles.len() == 2
+                        && team.roles.iter().all(|r| {
+                            r.peers == "-"
+                                && matches!(
+                                    (r.role.as_str(), r.report.as_str()),
+                                    ("assistant", "-") | ("reviewer", "assistant")
+                                )
+                        })
+                })
+                .and_then(|team| team.version.clone())
+            {
+                panel = panel.child(control(
+                    op(
+                        "method",
+                        "Save writer and reviewer",
+                        &["Name", "Writer instruction", "Reviewer instruction"],
+                    ),
+                    vec![
+                        "Write and review".into(),
+                        "Prepare a draft and revise it on request.".into(),
+                        "Check the selected draft and report corrections.".into(),
+                        version,
+                    ],
+                    cx,
+                ));
+            }
         }
         let solo = self.solo();
         if open && solo && self.executions.is_empty() && self.bindings.is_empty() {
