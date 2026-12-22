@@ -1058,7 +1058,11 @@ impl LocalGui {
                     .pr(scrollbar_width)
                     .overflow_y_scroll()
                     .track_scroll(&self.tree_scroll)
-                    .children(entries.into_iter().map(|entry| self.render_entry(entry, cx)))
+                    .children(
+                        entries
+                            .into_iter()
+                            .map(|entry| self.render_entry(entry, cx)),
+                    )
                     .when(empty, |list| {
                         list.child(div().p_2().text_sm().child("No matching sessions or nodes"))
                     }),
