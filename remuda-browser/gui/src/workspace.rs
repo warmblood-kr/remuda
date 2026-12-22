@@ -16,6 +16,7 @@ pub(crate) mod catalog;
 mod composer;
 mod conversation;
 pub(crate) mod events;
+mod inbox_timestamp;
 pub(crate) mod layout;
 mod node_membership;
 mod node_operations;
@@ -25,6 +26,7 @@ mod pairing;
 pub(crate) use pairing::import_paired_profile;
 mod schedule;
 pub(crate) mod session;
+mod session_inbox;
 mod session_tree;
 mod sidebar;
 #[cfg(any(test, not(target_os = "android")))]
@@ -172,6 +174,7 @@ struct LocalGui {
     notifications: events::Notifications,
     membership: node_membership::MembershipView,
     session_menu: Option<(gpui::Point<gpui::Pixels>, Selection)>,
+    session_inbox: session_inbox::Inspector,
     agent_recovery: agent_recovery::View,
     live: Option<live_session::LiveSession>,
     live_focus: Option<gpui::FocusHandle>,
@@ -303,6 +306,7 @@ impl LocalGui {
             notifications: Default::default(),
             membership: Default::default(),
             session_menu: None,
+            session_inbox: Default::default(),
             agent_recovery: Default::default(),
             live: None,
             live_focus: None,
@@ -1108,6 +1112,7 @@ impl LocalGui {
             && self.live.is_some()
             && !reading_document
             && !navigating_controls
+            && !self.session_inbox.active()
             && !self
                 .live_focus
                 .as_ref()
@@ -2731,6 +2736,91 @@ mod tests {
         cx.run_until_parked();
         assert!(cx.read(|app| view.read(app).workspace_notice.as_deref()
             == Some("Force close not sent · session catalog no longer confirms this instance")));
+    }
+
+    #[gpui::test]
+    #[cfg(not(target_os = "ios"))]
+    fn session_inbox_menu_reads_another_session_and_back_keeps_the_terminal_draft(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use remuda_client_core::inbox::Inbox;
+        use remuda_core::{protocol::Response, workspace::inbox::InboxOp};
+        use std::sync::Mutex;
+
+        struct Mailbox(Arc<Mutex<Vec<InboxOp>>>);
+        impl Inbox for Mailbox {
+            fn supports(&self, _: &Selection) -> bool {
+                true
+            }
+            fn request(&self, operation: InboxOp) -> std::io::Result<Response> {
+                let older = matches!(
+                    operation,
+                    InboxOp::SessionInbox {
+                        before_seq: Some(_),
+                        ..
+                    }
+                );
+                self.0.lock().unwrap().push(operation);
+                Ok(Response::Value(if older {
+                    r#"{"messages":[]}"#.into()
+                } else {
+                    serde_json::json!({"previous_before_seq":14, "messages":[{
+                        "message_id":"first", "thread_id":"first", "from":{"alias":"sender"},
+                        "subject":"Inbox mail", "created_at":"2026-12-22T01:00:00Z",
+                        "text":"Read only", "is_read":false
+                    }]})
+                    .to_string()
+                }))
+            }
+        }
+        let commands = Arc::new(Mutex::new(Vec::new()));
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            let mut gui = LocalGui::new();
+            let agent = row("working");
+            gui.local_expanded = true;
+            gui.catalog_state
+                .sessions
+                .replace(vec![agent.clone(), row("recipient")]);
+            pause_preview_worker(&mut gui);
+            gui.catalog_state.pause_peer_worker();
+            gui.select_session(None, agent);
+            gui.live_focus = Some(cx.focus_handle());
+            gui.open_session_composer(window, cx);
+            gui.line_input.as_ref().unwrap().insert("draft", window, cx);
+            gui.configure_operator_inbox(Mailbox(commands.clone()));
+            gui
+        });
+        cx.simulate_resize(gpui::size(px(1000.), px(650.)));
+        let target = cx.debug_bounds("session-1").unwrap();
+        cx.simulate_event(gpui::MouseDownEvent {
+            button: gpui::MouseButton::Right,
+            position: target.center(),
+            modifiers: gpui::Modifiers::none(),
+            click_count: 1,
+            first_mouse: false,
+        });
+        let item = cx.debug_bounds("session-menu-open-inbox").unwrap();
+        cx.simulate_click(item.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("session-inbox").is_some());
+        assert!(cx.debug_bounds("session-pane").is_none());
+        let older = cx.debug_bounds("session-inbox-older").unwrap();
+        cx.simulate_click(older.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+        cx.simulate_keystrokes("escape");
+        assert!(cx.debug_bounds("session-inbox").is_none());
+        view.update_in(cx, |gui, _, app| {
+            assert_eq!(gui.selection.as_ref().unwrap().name, "working");
+            assert_eq!(
+                gui.line_input.as_ref().unwrap().bytes(app).unwrap(),
+                b"draft\r"
+            );
+        });
+        let commands = commands.lock().unwrap();
+        assert!(matches!(commands.as_slice(), [
+            InboxOp::SessionInbox { session, instance_id, before_seq: None },
+            InboxOp::SessionInbox { session: next, instance_id: pinned, before_seq: Some(14) },
+        ] if session == "recipient" && next == session && instance_id == pinned));
     }
 
     #[gpui::test]
