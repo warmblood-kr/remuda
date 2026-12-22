@@ -5,6 +5,7 @@ use serde::Deserialize;
 #[derive(Default, Deserialize)]
 #[serde(default)]
 pub(crate) struct Continuity {
+    role_folders: bool,
     journal: Option<Journal>,
     warnings: Vec<String>,
     pub(super) copies: Vec<String>,
@@ -110,6 +111,8 @@ struct Workspace {
     #[serde(default)]
     archived: bool,
     #[serde(default)]
+    folder: bool,
+    #[serde(default)]
     owned: bool,
 }
 
@@ -144,6 +147,11 @@ const SEAT: Operation = op(
         "Collaborators (comma separated)",
         "Role prompt",
     ],
+);
+const FOLDER: Operation = op(
+    "folder",
+    "Choose local folder",
+    &["Existing folder outside Git"],
 );
 const PREPARE: Operation = op(
     "prepare",
@@ -344,6 +352,9 @@ impl Editor {
                 }
             }
         }
+        if operation.verb == "folder" {
+            panel=panel.child(format!("Prepare a separate folder for {}. The agent will have access to this folder. Existing files stay in place. This does not start a session.", self.args[1]));
+        }
         if operation.verb == "start" {
             panel = panel.child(
                 "Confirm the folder and request before starting. Only choose a folder you trust.",
@@ -359,7 +370,7 @@ impl Editor {
                     .h(px(36.))
                     .child(crate::widgets::editing::text_field(input, false)),
             );
-            if operation.verb == "start" && index == 0 {
+            if matches!(operation.verb, "start" | "folder") && index == 0 {
                 let field = input.clone();
                 panel = panel.child(action_button("task-folder", "Choose folder…").on_click(
                     cx.listener(move |_, _, window, cx| {
@@ -461,7 +472,7 @@ impl Editor {
                                         .map(|input| input.read(cx).value().trim().to_owned())
                                         .collect()
                                 };
-                                if operation.verb == "record" {
+                                if matches!(operation.verb, "record" | "folder") {
                                     values.insert(0, args[1].clone());
                                 }
                                 if let Some(d) = &mut this.drive {
@@ -489,6 +500,13 @@ impl Editor {
 }
 
 impl Continuity {
+    fn can_prepare_folder(&self, role: &str) -> bool {
+        self.role_folders
+            && self.executions.iter().filter(|e| e.role == role).all(|e| {
+                e.workspace.folder && e.status.as_deref() == Some("inactive") && e.attempt.is_none()
+            })
+    }
+
     pub(super) fn cursors(&self) -> (Option<&str>, Option<&str>) {
         self.journal
             .as_ref()
@@ -718,6 +736,10 @@ impl Continuity {
                         seat.kind.clone(),
                         seat.model.clone(),
                     ];
+                    if self.can_prepare_folder(&seat.role) {
+                        row =
+                            row.child(control(FOLDER, vec![String::new(), seat.role.clone()], cx));
+                    }
                     row = row.child(
                         div()
                             .flex()
@@ -832,4 +854,16 @@ fn collaboration_toggles_without_altering_the_manager() {
     assert_eq!(edge_choice(true, "dev", "lead"), "dev,lead");
     assert_eq!(edge_choice(true, "dev,lead", "dev"), "lead");
     assert_eq!(edge_choice(true, "lead", "lead"), "-");
+}
+
+#[test]
+fn ordinary_folders_require_capability_and_preserve_git_workspaces() {
+    assert!(!Continuity::default().can_prepare_folder("review"));
+    let state:Continuity=serde_json::from_str(r#"{"role_folders":true,"executions":[
+        {"role":"dev","revision":"1","status":"inactive","workspace":{"kind":"codex","dir":"repo","head":"abc","branch":"main","model":"default"}},
+        {"role":"lead","revision":"2","status":"running","workspace":{"kind":"codex","dir":"docs","head":"local","branch":"folder","model":"default","folder":true}}
+    ]}"#).unwrap();
+    assert!(!state.can_prepare_folder("dev"));
+    assert!(!state.can_prepare_folder("lead"));
+    assert!(state.can_prepare_folder("review"));
 }
