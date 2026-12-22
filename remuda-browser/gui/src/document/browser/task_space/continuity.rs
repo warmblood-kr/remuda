@@ -380,6 +380,34 @@ impl Editor {
             ));
         }
         if let Some(Page::Detail { continuity, .. }) = &drive.tasks {
+            if operation.verb == "invite" {
+                if let Some(run) = continuity
+                    .executions
+                    .iter()
+                    .find(|e| e.run.as_ref() == self.args.get(2))
+                {
+                    panel = panel.child(format!(
+                        "Recipient · {} · {} / {} · {} · {}",
+                        run.role,
+                        run.workspace.kind,
+                        run.workspace.model,
+                        run.workspace.dir,
+                        run.instance.as_deref().unwrap_or("Check session")
+                    ));
+                }
+            }
+            if operation.verb == "choose" {
+                if let Some(m) = continuity
+                    .bindings
+                    .iter()
+                    .filter_map(|b| b.conversation.as_ref())
+                    .find(|m| m.source.as_ref() == self.args.get(3))
+                {
+                    panel = panel
+                        .child(m.text.clone())
+                        .child("Kept on this computer. No message will be sent.");
+                }
+            }
             if let Some(journal) = &continuity.journal {
                 if let Some(preview) = journal.preview(operation.verb, &self.args) {
                     panel = panel.child(preview);

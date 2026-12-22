@@ -98,14 +98,14 @@ impl Review {
         if self.run.is_empty() {
             return "Private · awaiting assignment";
         }
+        if self.invitation.is_empty() && self.accepted != 1 {
+            return "Delivery unknown · check Inbox";
+        }
         if !active {
             return "Execution ended · choose a replacement";
         }
         if self.accepted == 1 {
             return "Accepted · awaiting reply";
-        }
-        if self.invitation.is_empty() {
-            return "Delivery unknown · check Inbox";
         }
         "Invitation queued · waiting for acceptance"
     }
@@ -466,16 +466,14 @@ impl Journal {
             if let Some(review) = item.review.as_ref().filter(|_| open && self.followups) {
                 if let Some(run) = task.available(&review.role) {
                     if let (Some(approval), Some(previous)) = (&run.approval, &run.previous) {
-                        panel = panel.child(control(
-                            PICKUP,
-                            vec![
-                                run.role.clone(),
-                                item.entry.clone(),
-                                approval.clone(),
-                                previous.clone(),
-                            ],
-                            cx,
-                        ));
+                        let mut args = vec![run.role.clone(), approval.clone(), previous.clone()];
+                        let action = if item.decision.is_some() {
+                            op("activate", "Start role without sharing", &[])
+                        } else {
+                            args.insert(1, item.entry.clone());
+                            PICKUP
+                        };
+                        panel = panel.child(control(action, args, cx));
                     }
                 }
             }
