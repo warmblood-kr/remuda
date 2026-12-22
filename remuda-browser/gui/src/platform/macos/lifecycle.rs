@@ -1,4 +1,7 @@
-use gpui::{actions, AnyWindowHandle, App, KeyBinding, Menu, MenuItem, Window, WindowBounds};
+use gpui::{
+    actions, AnyWindowHandle, App, KeyBinding, Menu, MenuItem, OsAction, Window, WindowBounds,
+};
+use gpui_kit::base::input::Copy;
 use objc2::rc::Retained;
 #[cfg(not(test))]
 use objc2_app_kit::NSView;
@@ -244,6 +247,7 @@ pub(crate) fn install_menu(cx: &mut App, kind: WindowKind) {
     cx.bind_keys([
         KeyBinding::new("cmd-q", Quit, None),
         KeyBinding::new("cmd-w", CloseWindow, None),
+        KeyBinding::new("cmd-c", Copy, None),
     ]);
     cx.on_action(|_: &Quit, cx| cx.quit());
     cx.on_app_quit(move |cx| {
@@ -261,21 +265,29 @@ pub(crate) fn install_menu(cx: &mut App, kind: WindowKind) {
             });
         }
     });
-    cx.set_menus(vec![Menu {
-        name: "Remuda".into(),
-        disabled: false,
-        items: vec![
-            MenuItem::action("Close Window", CloseWindow),
-            MenuItem::separator(),
-            MenuItem::action(
-                match kind {
-                    WindowKind::Remuda => "Quit Remuda GUI",
-                    WindowKind::Browser => "Quit Remuda Browser",
-                },
-                Quit,
-            ),
-        ],
-    }]);
+    cx.set_menus(vec![
+        Menu {
+            name: "Remuda".into(),
+            disabled: false,
+            items: vec![
+                MenuItem::action("Close Window", CloseWindow),
+                MenuItem::separator(),
+                MenuItem::action(
+                    match kind {
+                        WindowKind::Remuda => "Quit Remuda GUI",
+                        WindowKind::Browser => "Quit Remuda Browser",
+                    },
+                    Quit,
+                ),
+            ],
+        },
+        Menu {
+            name: "Edit".into(),
+            disabled: false,
+            // AppKit sends copy: to the focused WebKit view or back to GPUI.
+            items: vec![MenuItem::os_action("Copy", Copy, OsAction::Copy)],
+        },
+    ]);
 }
 
 pub(crate) fn activate(window: AnyWindowHandle, cx: &mut App) {
