@@ -38,6 +38,7 @@ struct Conversation {
 }
 #[derive(Default, Deserialize)]
 struct Team {
+    version: Option<String>,
     roles: Vec<Seat>,
     instructions: Option<String>,
     pattern_hash: Option<String>,
@@ -752,6 +753,17 @@ impl Continuity {
                                 ));
                             })),
                     );
+                }
+                if open && self.flow && !message.truncated {
+                    panel = panel.child(control(
+                        op(
+                            "remember",
+                            "Reuse part of this message",
+                            &["Use for", "Edit to keep only the reusable instruction"],
+                        ),
+                        vec![String::new(), message.text.clone()],
+                        cx,
+                    ));
                 }
                 if let Some(journal) = self.journal.as_ref().filter(|_| open) {
                     let copy = Operation {

@@ -136,6 +136,13 @@ impl Entry {
 
 impl Journal {
     pub(super) fn preview(&self, verb: &str, args: &[String]) -> Option<String> {
+        if verb == "reviewer" {
+            let item = self
+                .entries
+                .iter()
+                .find(|e| Some(&e.entry) == args.first())?;
+            return Some(format!("Start one Codex reviewer in a new folder and invite them to this saved text? Replies stay in this task. The folder is not an OS sandbox.\n{}",item.body));
+        }
         let (key, role) = match verb {
             "approve" => {
                 let entry = self
@@ -216,9 +223,41 @@ impl Journal {
             panel = panel
                 .child(div().text_xs().child(format!("{status} · {}", item.entry)))
                 .child(item.body.clone());
+            if open && task.flow && item.review.is_none() {
+                if let (Some(team), Some(writer)) = (
+                    &task.team,
+                    task.executions
+                        .iter()
+                        .find(|e| e.role == "assistant")
+                        .and_then(|e| e.run.clone()),
+                ) {
+                    if (task.solo() || team.roles.len() == 1) && team.instructions.is_none() {
+                        panel = panel.child(control(
+                            op("reviewer", "Add reviewer for this note", &[]),
+                            vec![
+                                item.entry.clone(),
+                                writer,
+                                team.version.clone().unwrap_or_else(|| "-".into()),
+                            ],
+                            cx,
+                        ));
+                    }
+                }
+            }
             if let Some(review) = &item.review {
                 if !review.answer.is_empty() {
                     panel = panel.child(format!("{} replied · {}", review.role, review.answer));
+                    let answer = review.answer.clone();
+                    panel = panel.child(
+                        styled_action_button(Button::new(gpui::SharedString::from(format!(
+                            "copy-reply-{}",
+                            item.entry
+                        ))))
+                        .child("Copy reply")
+                        .on_click(cx.listener(move |_, _, _, cx| {
+                            cx.write_to_clipboard(gpui::ClipboardItem::new_string(answer.clone()));
+                        })),
+                    );
                     if let Some(proof) = &item.evidence {
                         panel = panel.child(proof.comparison());
                         if open && !proof.approved {
@@ -228,6 +267,22 @@ impl Journal {
                                 cx,
                             ));
                         }
+                    }
+                    if open && task.flow && review.role == "reviewer" {
+                        panel = panel.child(control(
+                            Operation {
+                                label: "Prepare revision for writer",
+                                ..RECORD
+                            },
+                            vec![
+                                format!(
+                                    "Revise this draft: {} — Feedback: {}",
+                                    item.body, review.answer
+                                ),
+                                self.ticket.clone(),
+                            ],
+                            cx,
+                        ));
                     }
                     if open && self.followups {
                         panel = panel.child(control(
