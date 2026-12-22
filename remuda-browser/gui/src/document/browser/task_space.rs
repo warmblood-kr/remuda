@@ -163,7 +163,8 @@ impl Action {
         };
         // Launch can wait for the agent readiness check. Only this background
         // request gets a longer deadline. A missing response never triggers replay.
-        let result = if matches!(self,Self::Change(_,op,_) if matches!(op.verb,"start"|"resume"|"pickup"|"activate"))
+        let result = if matches!(self, Self::Begin(..))
+            || matches!(self,Self::Change(_,op,_) if matches!(op.verb,"start"|"resume"|"pickup"|"activate"|"deliver"|"reviewer"))
         {
             remuda_client_core::local::request_with_timeout(
                 remuda::distribution::BUILD_VERSION,
@@ -235,7 +236,38 @@ impl Action {
                 Self::Change(id, _, _) | Self::Complete(id) | Self::Reopen(id) => {
                     Self::Inspect(id).request()?
                 }
-                Self::Create(_) | Self::Begin(..) => {
+                Self::Begin(ticket, ..) => {
+                    let id = checked_id(result.trim())?.to_owned();
+                    let inspect = Self::Inspect(id.clone());
+                    let deadline = std::time::Instant::now() + Duration::from_secs(6);
+                    loop {
+                        let body = inspect.request()?;
+                        let Ok(Page::Detail {
+                            id: actual,
+                            continuity,
+                            state,
+                            ..
+                        }) = serde_json::from_str(&body)
+                        else {
+                            break body;
+                        };
+                        let Some(d) = continuity.delivery else {
+                            break body;
+                        };
+                        if id != actual || state != "open" || d.ticket != ticket || d.failed {
+                            break body;
+                        }
+                        if d.ready {
+                            Self::Change(id, continuity::DELIVER, vec![ticket]).request()?;
+                            break inspect.request()?;
+                        }
+                        if std::time::Instant::now() >= deadline {
+                            break body;
+                        }
+                        std::thread::sleep(Duration::from_millis(350));
+                    }
+                }
+                Self::Create(_) => {
                     let id = checked_id(result.split_whitespace().next().unwrap_or_default())?;
                     Self::Inspect(id.to_owned()).request()?
                 }

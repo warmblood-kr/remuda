@@ -6,6 +6,7 @@ use serde::Deserialize;
 #[serde(default)]
 pub(crate) struct Continuity {
     flow: bool,
+    pub(super) delivery: Option<Delivery>,
     role_folders: bool,
     restore_team: bool,
     #[serde(skip)]
@@ -19,6 +20,14 @@ pub(crate) struct Continuity {
     patterns: Vec<String>,
     guides: Vec<String>,
 }
+#[derive(Deserialize)]
+pub(super) struct Delivery {
+    pub(super) ticket: String,
+    request: String,
+    pub(super) ready: bool,
+    pub(super) failed: bool,
+}
+pub(super) const DELIVER: Operation = op("deliver", "Deliver saved request", &[]);
 mod journal;
 pub(super) mod restore;
 use journal::Journal;
@@ -594,6 +603,16 @@ impl Continuity {
         };
         if let Some(editor) = drive.task_editor.as_ref().filter(|e| e.id == id) {
             return panel.child(editor.render(drive, cx)).into_any_element();
+        }
+        if let Some(d) = &self.delivery {
+            panel = panel.child(d.request.clone());
+            if d.ready && open {
+                panel = panel.child(control(DELIVER, vec![d.ticket.clone()], cx));
+            } else if d.failed {
+                panel=panel.child("Agent failed to start. Check installation and sign-in. Your request is saved here.");
+            } else {
+                panel=panel.child("Delivery unconfirmed. Refresh after startup or check the session and Inbox before retrying.");
+            }
         }
         for result in &self.outcomes {
             panel = panel.child(result.clone());
