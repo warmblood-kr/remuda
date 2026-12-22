@@ -5,6 +5,7 @@ use serde::Deserialize;
 #[derive(Default, Deserialize)]
 #[serde(default)]
 pub(crate) struct Continuity {
+    journal: Option<Journal>,
     warnings: Vec<String>,
     pub(super) copies: Vec<String>,
     bindings: Vec<Binding>,
@@ -12,6 +13,16 @@ pub(crate) struct Continuity {
     executions: Vec<Execution>,
     patterns: Vec<String>,
     guides: Vec<String>,
+}
+#[derive(Deserialize)]
+struct Journal {
+    ticket: String,
+    entries: Vec<Entry>,
+}
+#[derive(Deserialize)]
+struct Entry {
+    entry: String,
+    body: String,
 }
 #[derive(Deserialize)]
 struct Binding {
@@ -81,6 +92,11 @@ const fn op(verb: &'static str, label: &'static str, fields: &'static [&'static 
         fields,
     }
 }
+const RECORD: Operation = op(
+    "record",
+    "Add private note",
+    &["Only on this node · not sent to agents"],
+);
 const SEAT: Operation = op(
     "seat",
     "Edit role",
@@ -295,7 +311,7 @@ impl Editor {
                         action_button("task-confirm", "Confirm")
                             .disabled(drive.directory_pending())
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                let values = if inputs.is_empty() {
+                                let mut values: Vec<String> = if inputs.is_empty() {
                                     args.clone()
                                 } else {
                                     inputs
@@ -303,6 +319,9 @@ impl Editor {
                                         .map(|input| input.read(cx).value().trim().to_owned())
                                         .collect()
                                 };
+                                if operation.verb == "record" {
+                                    values.insert(0, args[1].clone());
+                                }
                                 if let Some(d) = &mut this.drive {
                                     d.send(DriveAction::Tasks(Action::Change(
                                         id.clone(),
@@ -370,6 +389,20 @@ impl Continuity {
         };
         if let Some(editor) = drive.task_editor.as_ref().filter(|e| e.id == id) {
             return panel.child(editor.render(drive, cx)).into_any_element();
+        }
+        if let Some(journal) = &self.journal {
+            if open {
+                panel = panel.child(control(
+                    RECORD,
+                    vec![String::new(), journal.ticket.clone()],
+                    cx,
+                ));
+            }
+            for item in &journal.entries {
+                panel = panel
+                    .child(div().text_xs().child(format!("Private · {}", item.entry)))
+                    .child(item.body.clone());
+            }
         }
         if open
             && self.executions.is_empty()

@@ -431,18 +431,27 @@ mod tests {
         check_task_editor(cx, "task-start-1");
     }
 
+    #[gpui::test]
+    fn cancel_private_note_without_launch(cx: &mut gpui::TestAppContext) {
+        check_task_editor(cx, "task-record-1");
+    }
+
     fn check_task_editor(cx: &mut gpui::TestAppContext, editor: &'static str) {
         cx.update(crate::widgets::init_kit);
         let (actions, commands) = mpsc::sync_channel(1);
         let (reply, results) = mpsc::channel();
         let id = "01ARZ3NDEKTSV4RRFFQ69G5FAW";
-        let detail = |state: &str| Page::Detail {
+        let detail = |state: &str| {
+            Page::Detail {
             id: id.into(),
             title: "First install".into(),
             state: state.into(),
             files: vec![],
             roles: vec![],
-            continuity: serde_json::from_str(r#"{"team":{"roles":[]}}"#).unwrap(),
+            continuity: serde_json::from_str(if editor == "task-record-1" {
+                r#"{"team":{"roles":[]},"journal":{"ticket":"01ARZ3NDEKTSV4RRFFQ69G5FAX","entries":[]}}"#
+            } else { r#"{"team":{"roles":[]}}"# }).unwrap(),
+        }
         };
         let (view, cx) = cx.add_window_view(|window, cx| {
             let mut browser = Browser::local(None, cx.focus_handle(), cx);
