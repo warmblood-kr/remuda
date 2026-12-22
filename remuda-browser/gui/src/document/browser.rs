@@ -356,6 +356,7 @@ struct Drive {
     task_editor: Option<task_space::continuity::Editor>,
     task_title: Option<gpui::Entity<gpui_kit::base::input::InputState>>,
     tasks: Option<task_space::Page>,
+    parked_tasks: Option<task_space::Page>,
     directory: DriveWorker,
     opens: [DriveWorker; CONCURRENT_DOCUMENT_OPENS],
     results: mpsc::Receiver<DriveReply>,
@@ -391,6 +392,7 @@ impl Drive {
             task_editor: None,
             task_title: None,
             tasks: None,
+            parked_tasks: None,
             directory: DriveWorker::new(directory),
             opens: opens.map(DriveWorker::new),
             results,
@@ -473,6 +475,7 @@ impl Drive {
                         .map(|(name, id)| (name, id, std::time::Instant::now()));
                     self.task_editor = None;
                     self.task_title = None;
+                    self.parked_tasks = None;
                     self.tasks = Some(page)
                 }
                 (
