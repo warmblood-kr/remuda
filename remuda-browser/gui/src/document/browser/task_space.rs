@@ -164,7 +164,7 @@ impl Action {
         // Launch can wait for the agent readiness check. Background Task reads and launch
         // requests get a bounded deadline. A missing response never triggers replay.
         let result = if matches!(self, Self::Begin(..) | Self::Inspect(_) | Self::Index)
-            || matches!(self,Self::Change(_,op,_) if matches!(op.verb,"start"|"resume"|"pickup"|"activate"|"deliver"|"reviewer"))
+            || matches!(self,Self::Change(_,op,_) if matches!(op.verb,"start"|"resume"|"pickup"|"fresh"|"activate"|"deliver"|"reviewer"))
         {
             remuda_client_core::local::request_with_timeout(
                 remuda::distribution::BUILD_VERSION,
@@ -190,12 +190,26 @@ impl Action {
         }
         let mut outcomes = Vec::new();
         for args in roles {
-            let command = Self::Change(id.into(), continuity::restore::ACTIVATE, args.to_vec());
+            let command = if args[2] == "fresh" {
+                Self::Change(
+                    id.into(),
+                    continuity::op("fresh", "Start", &[]),
+                    args[..2].to_vec(),
+                )
+            } else {
+                Self::Change(id.into(), continuity::restore::ACTIVATE, args.to_vec())
+            };
             match command.request() {
                 Ok(alias) => outcomes.push(format!("{} · {alias}", args[0])),
                 Err(reason) => {
-                    outcomes.push(format!("{} · {reason} · Check this role before retrying. Later roles were not started.",args[0]));
-                    break;
+                    outcomes.push(format!(
+                        "{} · {reason} · Check this role before retrying.",
+                        args[0]
+                    ));
+                    if args[2] != "fresh" || reason.starts_with("Task result unavailable") {
+                        outcomes.push("Later roles were not started.".into());
+                        break;
+                    }
                 }
             }
         }
@@ -282,6 +296,40 @@ impl Action {
     }
 }
 
+impl Drive {
+    // Never compete with manual navigation or replay the request.
+    pub(super) fn watch_task(&mut self, now: std::time::Instant) {
+        let Some(Page::Detail {
+            id,
+            state,
+            continuity,
+            ..
+        }) = &self.tasks
+        else {
+            return;
+        };
+        if state != "open"
+            || self.error.is_some()
+            || self.task_editor.is_some()
+            || self.pending_action().is_some()
+            || !continuity.awaiting_reply()
+        {
+            return;
+        }
+        let due = self.watch_due.get_or_insert(now + Duration::from_secs(5));
+        if now < *due {
+            return;
+        }
+        *due = now + Duration::from_secs(5);
+        let action = DriveAction::Tasks(Action::Inspect(id.clone()));
+        let worker = &mut self.opens[0];
+        self.call = self.call.wrapping_add(1);
+        if worker.actions.try_send((self.call, action.clone())).is_ok() {
+            worker.pending = Some((self.call, action));
+            self.watching = Some(self.call);
+        }
+    }
+}
 impl Browser {
     pub(crate) fn task_tab(&self) -> Option<bool> {
         self.access
@@ -741,6 +789,37 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(current.cursors(), (Some(key), Some(id)));
+    }
+
+    #[test]
+    fn watching_replies_does_not_replay_or_override_navigation() {
+        let (tx, rx) = mpsc::sync_channel(4);
+        let (reply, results) = mpsc::channel();
+        let mut d = Drive::with_workers(tx.clone(), std::array::from_fn(|_| tx.clone()), results);
+        let page = |original: bool| {
+            serde_json::from_value(serde_json::json!({"id":"a","title":"work","state":"open","roles":[],"files":[],"flow":true,"bindings":[{"role":"assistant","summary":"","member":"x","conversation":{"original":original,"text":"hello"}}]})).unwrap()
+        };
+        d.tasks = Some(page(true));
+        let now = std::time::Instant::now();
+        d.watch_task(now);
+        assert!(rx.try_recv().is_err());
+        d.watch_task(now + Duration::from_secs(6));
+        let (seq, action) = rx.try_recv().unwrap();
+        assert!(matches!(action,DriveAction::Tasks(Action::Inspect(id)) if id=="a"));
+        reply
+            .send((seq, Ok(DriveResult::Tasks(page(false)))))
+            .unwrap();
+        assert!(d.poll(false).is_some());
+        d.watch_task(now + Duration::from_secs(12));
+        assert!(rx.try_recv().is_err());
+        d.tasks = Some(page(true));
+        d.watch_task(now + Duration::from_secs(15));
+        let seq = rx.try_recv().unwrap().0;
+        assert!(d.send(DriveAction::Tasks(Action::Index)));
+        reply
+            .send((seq, Ok(DriveResult::Tasks(page(false)))))
+            .unwrap();
+        assert!(d.poll(false).is_none());
     }
 
     #[gpui::test]

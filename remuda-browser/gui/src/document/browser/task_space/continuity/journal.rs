@@ -6,11 +6,26 @@ pub(super) struct Journal {
     pub(super) older: Option<String>,
     pub(super) before: Option<String>,
     #[serde(default)]
-    pending: usize,
+    pub(super) pending: usize,
     #[serde(default)]
     followups: bool,
     pub(super) ticket: String,
     entries: Vec<Entry>,
+    decisions: Option<Vec<Decision>>,
+}
+#[derive(Deserialize)]
+struct Decision {
+    ticket: String,
+    entry: String,
+    reason: String,
+    body: String,
+    role: Option<String>,
+    answer: Option<String>,
+}
+impl Decision {
+    fn result(&self) -> &str {
+        self.answer.as_deref().unwrap_or(&self.body)
+    }
 }
 #[derive(Deserialize, Default)]
 struct Entry {
@@ -135,7 +150,34 @@ impl Entry {
 }
 
 impl Journal {
+    fn choice(&self, item: &Entry, run: &str) -> Vec<String> {
+        vec![
+            String::new(),
+            self.ticket.clone(),
+            item.entry.clone(),
+            run.into(),
+            self.decisions
+                .as_ref()
+                .and_then(|ds| ds.first())
+                .map_or_else(|| "-".into(), |d| d.ticket.clone()),
+        ]
+    }
     pub(super) fn preview(&self, verb: &str, args: &[String]) -> Option<String> {
+        if verb == "adopt" {
+            let item = self
+                .entries
+                .iter()
+                .find(|e| Some(&e.entry) == args.get(2))?;
+            let run = args.get(3)?;
+            let result = if run == "-" {
+                &item.body
+            } else {
+                &item.review.as_ref().filter(|r| &r.run == run)?.answer
+            };
+            return Some(format!(
+                "Keep this version privately. No message will be sent.\n{result}"
+            ));
+        }
         if verb == "reviewer" {
             let item = self
                 .entries
@@ -190,6 +232,70 @@ impl Journal {
             .filter(|e| e.instance.is_some())
             .count();
         panel = panel.child(format!("{} unanswered · {running} active", self.pending));
+        if let Some(latest) = self.decisions.as_ref().and_then(|ds| ds.first()) {
+            panel = panel
+                .child(format!(
+                    "Chosen result · {}",
+                    latest.role.as_deref().unwrap_or("your note")
+                ))
+                .child(latest.result().to_owned());
+            if latest.reason != "-" {
+                panel = panel.child(format!("Why · {}", latest.reason));
+            }
+            panel = panel.child(div().text_xs().child(format!("From note {}", latest.entry)));
+            if open {
+                if task.library.is_some() {
+                    panel = panel.child(control(
+                        op(
+                            "learn",
+                            "Keep a rule for next time",
+                            &[
+                                "Scope · product, process or role:NAME",
+                                "Name",
+                                "Edit down to the reusable instruction",
+                            ],
+                        ),
+                        vec![
+                            "product".into(),
+                            String::new(),
+                            if latest.reason == "-" {
+                                String::new()
+                            } else {
+                                latest.reason.clone()
+                            },
+                        ],
+                        cx,
+                    ));
+                }
+                if let Some(team) = task.team.as_ref().filter(|t| !t.roles.is_empty()) {
+                    panel = panel.child(control(
+                        op(
+                            "brief",
+                            "Continue from this version",
+                            &["Role", "Edit the excerpt and next step · invite separately"],
+                        ),
+                        vec![
+                            team.roles
+                                .iter()
+                                .find(|s| s.role == "assistant")
+                                .unwrap_or(&team.roles[0])
+                                .role
+                                .clone(),
+                            latest.result().to_owned(),
+                            self.ticket.clone(),
+                            latest.ticket.clone(),
+                        ],
+                        cx,
+                    ));
+                }
+            }
+            for previous in self.decisions.iter().flatten().skip(1) {
+                panel = panel.child(div().text_xs().child(format!(
+                    "Earlier choice · {} · {}",
+                    previous.entry, previous.reason
+                )));
+            }
+        }
         if open && (running > 0 || self.pending > 0) {
             panel = panel.child(
                 "Completion pauses reviews. Review each session separately before closing it.",
@@ -223,6 +329,17 @@ impl Journal {
             panel = panel
                 .child(div().text_xs().child(format!("{status} · {}", item.entry)))
                 .child(item.body.clone());
+            if open && self.decisions.is_some() {
+                panel = panel.child(control(
+                    op(
+                        "adopt",
+                        "Choose this note",
+                        &["Why this version? (optional)"],
+                    ),
+                    self.choice(item, "-"),
+                    cx,
+                ));
+            }
             if open && task.flow && item.review.is_none() {
                 if let (Some(team), Some(writer)) = (
                     &task.team,
@@ -247,6 +364,17 @@ impl Journal {
             if let Some(review) = &item.review {
                 if !review.answer.is_empty() {
                     panel = panel.child(format!("{} replied · {}", review.role, review.answer));
+                    if open && self.decisions.is_some() {
+                        panel = panel.child(control(
+                            op(
+                                "adopt",
+                                "Choose this reply",
+                                &["Why this version? (optional)"],
+                            ),
+                            self.choice(item, &review.run),
+                            cx,
+                        ));
+                    }
                     let answer = review.answer.clone();
                     panel = panel.child(
                         styled_action_button(Button::new(gpui::SharedString::from(format!(
@@ -335,6 +463,19 @@ impl Journal {
         }
         panel
     }
+}
+
+#[test]
+fn decision_keeps_the_selected_version_after_a_late_answer() {
+    let j:Journal=serde_json::from_value(serde_json::json!({
+ "ticket":"new","decisions":[{"ticket":"last","entry":"a","body":"2pm","reason":"calendar-2026"}],
+ "entries":[{"entry":"a","body":"2pm","review":{"role":"author","run":"b","invitation":"sent","answer":"3pm","accepted":1}}]
+ })).unwrap();
+    assert_eq!(j.decisions.as_ref().unwrap()[0].result(), "2pm");
+    let args = j.choice(&j.entries[0], "b");
+    assert_eq!(args, ["", "new", "a", "b", "last"]);
+    let preview = j.preview("adopt", &args).unwrap();
+    assert!(preview.contains("3pm") && !preview.contains("calendar-2026"));
 }
 
 #[test]

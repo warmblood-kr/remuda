@@ -6,8 +6,10 @@ use serde::Deserialize;
 #[serde(default)]
 pub(crate) struct Continuity {
     flow: bool,
+    library: Option<Vec<Rule>>,
     pub(super) delivery: Option<Delivery>,
     role_folders: bool,
+    fresh_team: bool,
     restore_team: bool,
     #[serde(skip)]
     pub(super) outcomes: Vec<String>,
@@ -47,6 +49,8 @@ struct Conversation {
 }
 #[derive(Default, Deserialize)]
 struct Team {
+    #[serde(default)]
+    guidance: Vec<Rule>,
     version: Option<String>,
     roles: Vec<Seat>,
     instructions: Option<String>,
@@ -56,6 +60,13 @@ struct Team {
     guide: Option<String>,
 }
 #[derive(Deserialize)]
+struct Rule {
+    id: String,
+    scope: String,
+    label: String,
+    body: String,
+}
+#[derive(Deserialize)]
 struct Seat {
     role: String,
     kind: String,
@@ -63,6 +74,7 @@ struct Seat {
     report: String,
     peers: String,
     prompt: String,
+    skill: Option<String>,
 }
 #[derive(Deserialize)]
 struct Execution {
@@ -99,7 +111,11 @@ pub(crate) struct Operation {
     label: &'static str,
     fields: &'static [&'static str],
 }
-const fn op(verb: &'static str, label: &'static str, fields: &'static [&'static str]) -> Operation {
+pub(super) const fn op(
+    verb: &'static str,
+    label: &'static str,
+    fields: &'static [&'static str],
+) -> Operation {
     Operation {
         verb,
         label,
@@ -129,6 +145,7 @@ const SEAT: Operation = op(
         "Reports to",
         "Collaborators (comma separated)",
         "Role prompt",
+        "Required Drive skill name (optional)",
     ],
 );
 const FOLDER: Operation = op(
@@ -348,6 +365,9 @@ impl Editor {
                 }
             }
         }
+        if operation.verb == "configure" {
+            panel=panel.child(self.args[2].clone()).child("Changes future launches on this task only. Running roles keep their current instructions.");
+        }
         if operation.verb == "method" {
             panel=panel.child("On this computer only. Writer → reviewer → writer for corrections → you. Only the role settings and instructions below are reused. No previous files or permissions.");
             if let Some(Page::Detail { continuity, .. }) = &drive.tasks {
@@ -369,7 +389,7 @@ impl Editor {
         }
         if !choosing
             && operation.fields.is_empty()
-            && !matches!(operation.verb, "invite" | "approve")
+            && !matches!(operation.verb, "invite" | "approve" | "configure")
         {
             panel = panel.child(format!("Confirm {} for {}?", operation.label, self.args[0]));
         }
@@ -505,7 +525,20 @@ impl Editor {
                                         .map(|input| input.read(cx).value().trim().to_owned())
                                         .collect()
                                 };
-                                if operation.verb == "method" {
+                                if operation.verb == "seat"
+                                    && values.last().is_some_and(String::is_empty)
+                                {
+                                    values.pop();
+                                } else if operation.verb == "configure" {
+                                    values.truncate(2);
+                                } else if operation.verb == "brief" {
+                                    values.splice(0..0, args[2..].iter().cloned());
+                                } else if operation.verb == "adopt" {
+                                    if values[0].is_empty() {
+                                        values[0] = "-".into();
+                                    }
+                                    values.splice(0..0, args[1..].iter().cloned());
+                                } else if operation.verb == "method" {
                                     values.push(args[3].clone());
                                 } else if operation.verb == "follow" {
                                     values.splice(0..0, args[1..].iter().cloned());
@@ -537,6 +570,16 @@ impl Editor {
 }
 
 impl Continuity {
+    pub(super) fn awaiting_reply(&self) -> bool {
+        self.flow
+            && self.delivery.is_none()
+            && self.cursors().0.is_none()
+            && (self
+                .bindings
+                .iter()
+                .any(|b| b.conversation.as_ref().is_some_and(|m| m.original))
+                || self.journal.as_ref().is_some_and(|j| j.pending > 0))
+    }
     fn solo(&self) -> bool {
         self.team.as_ref().is_some_and(|team| team.roles.is_empty())
             && self.bindings.iter().all(|b| b.role == "assistant")
@@ -618,7 +661,14 @@ impl Continuity {
             panel = panel.child(result.clone());
         }
         if open && self.restore_team && self.team.as_ref().is_some_and(|t| t.roles.len() > 1) {
-            panel = panel.child(control(restore::SELECT, vec![], cx));
+            let fresh = self
+                .team
+                .iter()
+                .flat_map(|t| &t.roles)
+                .filter(|s| self.fresh(&s.role))
+                .map(|s| s.role.clone())
+                .collect();
+            panel = panel.child(control(restore::SELECT, fresh, cx));
         }
         if let Some(journal) = &self.journal {
             panel = journal.render(panel, self, open, &mut control, cx);
@@ -716,6 +766,39 @@ impl Continuity {
                         .child(control(NOTE, vec![], cx)),
                 );
             }
+            if let Some(lib) = &self.library {
+                if open && !team.roles.is_empty() {
+                    panel=panel.child("Local guidance · product and process reach all roles. Role rules reach that role only.");
+                    let available = lib.iter().filter(|rule| {
+                        !team.guidance.iter().any(|r| r.scope == rule.scope)
+                            && rule
+                                .scope
+                                .strip_prefix("role:")
+                                .is_none_or(|role| team.roles.iter().any(|s| s.role == role))
+                    });
+                    for rule in team.guidance.iter().chain(available) {
+                        let used = team.guidance.iter().any(|r| r.id == rule.id);
+                        let label = format!("{} · {} · {}", rule.scope, rule.label, rule.body);
+                        panel = panel.child(label.clone()).child(control(
+                            op(
+                                "configure",
+                                if used {
+                                    "Remove from this task"
+                                } else {
+                                    "Use on next launch"
+                                },
+                                &[],
+                            ),
+                            vec![
+                                rule.id.clone(),
+                                team.version.clone().unwrap_or_else(|| "-".into()),
+                                label,
+                            ],
+                            cx,
+                        ));
+                    }
+                }
+            }
             if let Some(guide) = &team.instructions {
                 panel = panel
                     .child(format!(
@@ -765,6 +848,7 @@ impl Continuity {
                         seat.report.clone(),
                         seat.peers.clone(),
                         seat.prompt.clone(),
+                        seat.skill.clone().unwrap_or_default(),
                     ];
                     let dir = vec![
                         seat.role.clone(),
