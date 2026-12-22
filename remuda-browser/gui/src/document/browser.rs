@@ -355,6 +355,7 @@ struct Drive {
     task_target: Option<(String, String, std::time::Instant)>,
     task_editor: Option<task_space::continuity::Editor>,
     task_rule: Option<String>,
+    task_more: bool,
     team_options_for: Option<String>,
     task_title: Option<gpui::Entity<gpui_kit::base::input::InputState>>,
     tasks: Option<task_space::Page>,
@@ -393,6 +394,7 @@ impl Drive {
             task_target: None,
             task_editor: None,
             task_rule: None,
+            task_more: false,
             team_options_for: None,
             task_title: None,
             tasks: None,
@@ -480,6 +482,7 @@ impl Drive {
                     self.task_editor = None;
                     self.task_title = None;
                     self.task_rule = None;
+                    self.task_more = false;
                     self.parked_tasks = None;
                     self.tasks = Some(page)
                 }
