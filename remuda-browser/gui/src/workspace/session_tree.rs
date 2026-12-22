@@ -2423,6 +2423,7 @@ impl Render for LocalGui {
                     div()
                         .id("session-context-menu")
                         .debug_selector(|| "session-context-menu".into())
+                        .occlude()
                         .p_1()
                         .bg(rgb(theme().surface))
                         .border_1()
