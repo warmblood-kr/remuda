@@ -197,9 +197,11 @@ impl LocalGui {
                                 ),
                         )
                         .child(
-                            action_button("session-inbox-close", "Close", false).on_click(cx.listener(
-                                |this, _, window, cx| { this.close_session_inbox(window, cx); },
-                            )),
+                            action_button("session-inbox-close", "Close", false).on_click(
+                                cx.listener(|this, _, window, cx| {
+                                    this.close_session_inbox(window, cx);
+                                }),
+                            ),
                         ),
                 )
                 .child(
@@ -222,7 +224,11 @@ impl LocalGui {
 }
 
 fn inbox_status(text: impl Into<gpui::SharedString>) -> gpui::Div {
-    div().py_2().text_sm().text_color(rgb(theme().muted)).child(text.into())
+    div()
+        .py_2()
+        .text_sm()
+        .text_color(rgb(theme().muted))
+        .child(text.into())
 }
 
 fn received_message(message: &Message) -> impl IntoElement {

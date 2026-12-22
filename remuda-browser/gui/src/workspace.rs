@@ -2831,7 +2831,8 @@ mod tests {
         });
         cx.simulate_resize(gpui::size(px(384.), px(700.)));
         view.update_in(cx, |gui, window, cx| gui.set_sidebar_open(true, window, cx));
-        cx.background_executor.advance_clock(Duration::from_millis(250));
+        cx.background_executor
+            .advance_clock(Duration::from_millis(250));
         let target = cx.debug_bounds("session-1").unwrap();
         cx.simulate_event(gpui::MouseDownEvent {
             button: gpui::MouseButton::Right,
@@ -2846,7 +2847,10 @@ mod tests {
         cx.simulate_click(over_row, gpui::Modifiers::none());
         cx.run_until_parked();
         assert!(cx.debug_bounds("session-inbox").is_some());
-        assert!(view.read_with(cx, |gui, _| gui.selection.as_ref().unwrap().name == "working"));
+        assert!(
+            view.read_with(cx, |gui, _| gui.selection.as_ref().unwrap().name
+                == "working")
+        );
 
         let commands = commands.lock().unwrap();
         assert!(matches!(commands.as_slice(), [
