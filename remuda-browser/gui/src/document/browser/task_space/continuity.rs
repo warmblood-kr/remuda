@@ -25,6 +25,8 @@ pub(crate) struct Continuity {
     patterns: Vec<String>,
     methods: Option<Vec<Method>>,
     pub(super) proposal: Option<Proposal>,
+    threads: bool,
+    pub(super) conversation: Option<Thread>,
     guides: Vec<String>,
 }
 #[derive(Deserialize)]
@@ -59,6 +61,7 @@ pub(super) struct Outcome {
 }
 mod journal;
 pub(super) mod restore;
+mod review;
 use journal::Journal;
 #[derive(Deserialize)]
 struct Binding {
@@ -68,7 +71,14 @@ struct Binding {
     conversation: Option<Conversation>,
 }
 #[derive(Deserialize)]
+pub(super) struct Thread {
+    role: String,
+    messages: Vec<Conversation>,
+    older: Option<String>,
+}
+#[derive(Deserialize)]
 struct Conversation {
+    sender: Option<String>,
     source: Option<String>,
     #[serde(default)]
     truncated: bool,
@@ -200,6 +210,11 @@ const LINK: Operation = op(
     "link",
     "Link assignment",
     &["Role", "Original assignment message ID"],
+);
+const CHOOSE: Operation = op(
+    "choose",
+    "Choose this Inbox reply",
+    &["Why this version? (optional)"],
 );
 const APPLY: Operation = op(
     "apply",
@@ -431,6 +446,7 @@ impl Editor {
                     .bindings
                     .iter()
                     .filter_map(|b| b.conversation.as_ref())
+                    .chain(continuity.conversation.iter().flat_map(|t| &t.messages))
                     .find(|m| m.source.as_ref() == self.args.get(3))
                 {
                     panel = panel
@@ -744,36 +760,13 @@ impl Continuity {
         if let Some(editor) = drive.task_editor.as_ref().filter(|e| e.id == id) {
             return panel.child(editor.render(drive, cx)).into_any_element();
         }
+        if let Some(thread) = &self.conversation {
+            return thread
+                .render(panel, open, self.journal.as_ref(), &mut control, cx)
+                .into_any_element();
+        }
         if let Some(proposal) = &self.proposal {
-            let team = &proposal.team;
-            let pattern = team.pattern.clone().unwrap_or_default();
-            let guide = team.guide.clone().unwrap_or_else(|| "-".into());
-            panel = panel
-                .child("Review for future launches · existing sessions and folders stay in place")
-                .child(format!("Team · {pattern} / Product · {guide}"));
-            if let Some(text) = &team.instructions {
-                panel = panel.child(text.clone());
-            }
-            for (_, seat) in team.hierarchy() {
-                panel = panel
-                    .child(format!(
-                        "{} · {} / {} · ↑ {} · ↔ {} · skill {}",
-                        seat.role,
-                        seat.kind,
-                        seat.model,
-                        seat.report,
-                        seat.peers,
-                        seat.skill.as_deref().unwrap_or("none")
-                    ))
-                    .child(seat.prompt.clone());
-            }
-            panel = panel
-                .child(control(
-                    op("apply", "Use reviewed settings", &[]),
-                    vec![pattern, guide, proposal.token.clone()],
-                    cx,
-                ))
-                .child("Refresh to discard this preview. No sessions have been started.");
+            return proposal.render(panel, &mut control, cx).into_any_element();
         }
         if self.local_title {
             panel = panel.child(control(
@@ -1058,6 +1051,13 @@ impl Continuity {
             }
         }
         for (idx, binding) in self.bindings.iter().enumerate() {
+            if self.threads {
+                panel = panel.child(control(
+                    op("thread", "Assignment history", &[]),
+                    vec![binding.role.clone()],
+                    cx,
+                ));
+            }
             if let Some(message) = &binding.conversation {
                 panel = panel
                     .child(if message.original {
@@ -1095,11 +1095,7 @@ impl Continuity {
                 if let Some(journal) = self.journal.as_ref().filter(|_| open) {
                     if let Some(source) = &message.source {
                         panel = panel.child(control(
-                            op(
-                                "choose",
-                                "Choose this Inbox reply",
-                                &["Why this version? (optional)"],
-                            ),
+                            CHOOSE,
                             journal.mail_choice(&binding.role, source),
                             cx,
                         ));
