@@ -15,6 +15,8 @@ pub(super) struct Journal {
 }
 #[derive(Deserialize)]
 struct Decision {
+    message: Option<String>,
+    author: Option<String>,
     ticket: String,
     entry: String,
     reason: String,
@@ -159,16 +161,28 @@ impl Journal {
         })
     }
 
+    pub(super) fn mail_choice(&self, role: &str, message: &str) -> Vec<String> {
+        vec![
+            String::new(),
+            self.ticket.clone(),
+            role.into(),
+            message.into(),
+            self.prior(),
+        ]
+    }
+    fn prior(&self) -> String {
+        self.decisions
+            .as_ref()
+            .and_then(|ds| ds.first())
+            .map_or_else(|| "-".into(), |d| d.ticket.clone())
+    }
     fn choice(&self, item: &Entry, run: &str) -> Vec<String> {
         vec![
             String::new(),
             self.ticket.clone(),
             item.entry.clone(),
             run.into(),
-            self.decisions
-                .as_ref()
-                .and_then(|ds| ds.first())
-                .map_or_else(|| "-".into(), |d| d.ticket.clone()),
+            self.prior(),
         ]
     }
     pub(super) fn preview(&self, verb: &str, args: &[String]) -> Option<String> {
@@ -245,9 +259,16 @@ impl Journal {
             panel = panel
                 .child(format!(
                     "Chosen result · {}",
-                    latest.role.as_deref().unwrap_or("your note")
+                    latest
+                        .role
+                        .as_deref()
+                        .or(latest.author.as_deref())
+                        .unwrap_or("your note")
                 ))
                 .child(latest.result().to_owned());
+            if let Some(source) = &latest.message {
+                panel = panel.child(format!("Inbox reply · {source}"));
+            }
             if latest.reason != "-" {
                 panel = panel.child(format!("Why · {}", latest.reason));
             }

@@ -43,6 +43,7 @@ struct Binding {
 }
 #[derive(Deserialize)]
 struct Conversation {
+    source: Option<String>,
     #[serde(default)]
     truncated: bool,
     text: String,
@@ -553,7 +554,7 @@ impl Editor {
                                     values.truncate(2);
                                 } else if operation.verb == "brief" {
                                     values.splice(0..0, args[2..].iter().cloned());
-                                } else if operation.verb == "adopt" {
+                                } else if matches!(operation.verb, "adopt" | "choose") {
                                     if values[0].is_empty() {
                                         values[0] = "-".into();
                                     }
@@ -981,6 +982,17 @@ impl Continuity {
                     ));
                 }
                 if let Some(journal) = self.journal.as_ref().filter(|_| open) {
+                    if let Some(source) = &message.source {
+                        panel = panel.child(control(
+                            op(
+                                "choose",
+                                "Choose this Inbox reply",
+                                &["Why this version? (optional)"],
+                            ),
+                            journal.mail_choice(&binding.role, source),
+                            cx,
+                        ));
+                    }
                     let copy = Operation {
                         label: "Use as private note",
                         ..RECORD
