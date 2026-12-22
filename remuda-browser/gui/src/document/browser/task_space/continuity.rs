@@ -537,6 +537,16 @@ impl Editor {
 }
 
 impl Continuity {
+    pub(super) fn awaiting_reply(&self) -> bool {
+        self.flow
+            && self.delivery.is_none()
+            && self.cursors().0.is_none()
+            && (self
+                .bindings
+                .iter()
+                .any(|b| b.conversation.as_ref().is_some_and(|m| m.original))
+                || self.journal.as_ref().is_some_and(|j| j.pending > 0))
+    }
     fn solo(&self) -> bool {
         self.team.as_ref().is_some_and(|team| team.roles.is_empty())
             && self.bindings.iter().all(|b| b.role == "assistant")

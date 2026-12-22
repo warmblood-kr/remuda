@@ -352,6 +352,8 @@ enum DriveUpdate {
 }
 
 struct Drive {
+    watching: Option<u64>,
+    watch_due: Option<std::time::Instant>,
     task_target: Option<(String, String, std::time::Instant)>,
     task_editor: Option<task_space::continuity::Editor>,
     task_rule: Option<String>,
@@ -391,6 +393,8 @@ impl Drive {
         results: mpsc::Receiver<DriveReply>,
     ) -> Self {
         Self {
+            watching: None,
+            watch_due: None,
             task_target: None,
             task_editor: None,
             task_rule: None,
@@ -465,6 +469,22 @@ impl Drive {
             else {
                 continue;
             };
+            if self.watching == Some(id) {
+                self.watching = None;
+                if self.call != id || self.task_editor.is_some() {
+                    continue;
+                }
+                match result {
+                    Ok(DriveResult::Tasks(page)) if matches!((&self.tasks,&page),(Some(task_space::Page::Detail{id:a,..}),task_space::Page::Detail{id:b,..}) if a==b) => {
+                        self.tasks = Some(page)
+                    }
+                    Err(_) => {
+                        self.error = Some("Could not check replies. Refresh to retry.".into())
+                    }
+                    _ => continue,
+                }
+                return Some(DriveUpdate::Changed);
+            }
             let foreground = self.latest_open == Some(id);
             if matches!(action, DriveAction::Open { review: true, .. }) {
                 if !foreground || !review_current {
@@ -484,6 +504,7 @@ impl Drive {
                     self.task_rule = None;
                     self.task_more = false;
                     self.parked_tasks = None;
+                    self.watch_due = None;
                     self.tasks = Some(page)
                 }
                 (
@@ -1228,6 +1249,11 @@ impl Browser {
         cx: &mut Context<Self>,
         review_presentation: Option<&ReviewPresentation>,
     ) -> DriveOpen {
+        if self.show_drive && self.access.local_tasks() {
+            if let Some(drive) = &mut self.drive {
+                drive.watch_task(std::time::Instant::now());
+            }
+        }
         let mut opened_from_drive = DriveOpen::None;
         #[cfg(any(target_os = "macos", windows, target_os = "ios", target_os = "android"))]
         if let Some(intent) = self
@@ -1309,7 +1335,11 @@ impl Browser {
             .and_then(|drive| drive.poll(review_presentation.is_some()))
         {
             match update {
-                DriveUpdate::Changed => {}
+                DriveUpdate::Changed => {
+ if let Some(d)=self.drive.as_mut().filter(|d| self.show_drive && d.task_title.is_none() && matches!(&d.tasks,Some(task_space::Page::Index{tasks,start_ticket:Some(_),..}) if tasks.is_empty())) {
+ d.task_title=Some(cx.new(|cx|gpui_kit::base::input::InputState::new(window,cx).placeholder("What would you like to do?")));
+ }
+ }
                 DriveUpdate::Document {
                     document,
                     foreground: true,

@@ -6,7 +6,7 @@ pub(super) struct Journal {
     pub(super) older: Option<String>,
     pub(super) before: Option<String>,
     #[serde(default)]
-    pending: usize,
+    pub(super) pending: usize,
     #[serde(default)]
     followups: bool,
     pub(super) ticket: String,
