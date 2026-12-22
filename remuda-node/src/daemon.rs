@@ -771,8 +771,14 @@ impl DaemonListenerControl {
         let services = ListenerServices {
             inboxes: crate::cluster::transport::listener::InboxServices {
                 operator_home: crate::cluster::operator::inbox::Home::new(
-                    move |operation, mailbox, request_id| {
-                        operator.paired_inbox(operation, mailbox, request_id)
+                    move |operation, access, request_id| {
+                        use crate::cluster::operator::inbox::InboxAccess;
+                        match access {
+                            InboxAccess::OperatorMailbox(mailbox) => {
+                                operator.paired_inbox(operation, mailbox, request_id)
+                            }
+                            InboxAccess::SessionInbox => operator.cluster_session_inbox(operation),
+                        }
                     },
                 ),
                 peer_receiver: Some(Arc::new(move |envelope, source| {
@@ -2767,6 +2773,14 @@ fn handle_request(
                     ));
                 }
                 if nodes::load()?.is_some_and(|(local, _)| local.node_fp == destination) {
+                    if matches!(
+                        operation,
+                        remuda_core::workspace::inbox::InboxOp::SessionInbox { .. }
+                    ) {
+                        return Ok(image
+                            .local_operator_inbox(operation, caller)
+                            .map_or_else(Response::error, Response::Value));
+                    }
                     let mailbox = inbox::configured_owner_mailbox()?;
                     return Ok(image
                         .paired_inbox(operation, mailbox, request_id.as_deref())

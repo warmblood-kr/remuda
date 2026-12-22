@@ -165,14 +165,9 @@ fn granted_mailbox(device: &str, gateway: &str) -> io::Result<String> {
 
 fn native_mailbox(gateway: &str) -> io::Result<String> {
     let grants = Grants::load_or_empty().map_err(|_| denied())?;
-    if grants.native_member_access == Some(false)
-        || grants.native_denied.iter().any(|peer| peer == gateway)
-    {
-        return Err(denied());
-    }
-    if let Some(mailbox) = grants.native_owners.get(gateway) {
+    if let Some(mailbox) = grants.native_mailbox_override(gateway)? {
         return valid_mailbox_id(mailbox)
-            .then(|| mailbox.clone())
+            .then(|| mailbox.to_owned())
             .ok_or_else(denied);
     }
     ensure_owner_mailbox()
@@ -242,6 +237,15 @@ pub(in crate::cluster) fn paired_routes(
 }
 
 impl Grants {
+    fn native_mailbox_override(&self, gateway: &str) -> io::Result<Option<&str>> {
+        if self.native_member_access == Some(false)
+            || self.native_denied.iter().any(|peer| peer == gateway)
+        {
+            return Err(denied());
+        }
+        Ok(self.native_owners.get(gateway).map(String::as_str))
+    }
+
     fn paired_route(&self, device: &str, home: &str, is_owner: bool) -> Option<PairedRoute> {
         if !is_owner && self.routes.get(device).is_some_and(|route| route == home) {
             return Some(PairedRoute::DeviceGrant);
@@ -368,14 +372,33 @@ fn configured_or_provisioned_owner(
     configured_owner_mailbox()
 }
 
-type Dispatch = dyn Fn(InboxOp, String, Option<&str>) -> Result<String, String> + Send + Sync;
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) enum InboxAccess {
+    OperatorMailbox(String),
+    SessionInbox,
+}
+
+fn native_session_access(gateway: &str, device: Option<&str>) -> io::Result<InboxAccess> {
+    if device.is_some() {
+        return Err(denied());
+    }
+    let grants = Grants::load_or_empty().map_err(|_| denied())?;
+    if let Some(mailbox) = grants.native_mailbox_override(gateway)? {
+        if owner_mailbox()?.as_deref() != Some(mailbox) {
+            return Err(denied());
+        }
+    }
+    Ok(InboxAccess::SessionInbox)
+}
+
+type Dispatch = dyn Fn(InboxOp, InboxAccess, Option<&str>) -> Result<String, String> + Send + Sync;
 
 #[derive(Clone, Default)]
 pub(crate) struct Home(Option<Arc<Dispatch>>);
 
 impl Home {
     pub(crate) fn new(
-        dispatch: impl Fn(InboxOp, String, Option<&str>) -> Result<String, String>
+        dispatch: impl Fn(InboxOp, InboxAccess, Option<&str>) -> Result<String, String>
             + Send
             + Sync
             + 'static,
@@ -405,36 +428,46 @@ impl Home {
             return Err(denied());
         }
         let gateway = fingerprint(gateway_key);
-        let grant = || match device {
-            Some(device) => granted_mailbox(device, &gateway),
-            None => native_mailbox(&gateway),
+        let session = matches!(request.operation, InboxOp::SessionInbox { .. });
+        let scheduled = matches!(request.operation, InboxOp::ScheduledMail { .. });
+        let grant = || {
+            if session {
+                return native_session_access(&gateway, device);
+            }
+            let mailbox = match device {
+                Some(device) => granted_mailbox(device, &gateway),
+                None => native_mailbox(&gateway),
+            }?;
+            if scheduled && configured_owner_mailbox()? != mailbox {
+                return Err(denied());
+            }
+            Ok(InboxAccess::OperatorMailbox(mailbox))
         };
-        let mailbox = grant()?;
-        if matches!(request.operation, InboxOp::ScheduledMail { .. })
-            && configured_owner_mailbox()? != mailbox
-        {
-            return Err(denied());
-        }
+        let access = grant()?;
         let dispatch = self
             .0
             .as_ref()
             .ok_or_else(|| io::Error::other("workspace inbox is unavailable"))?;
-        let reply = dispatch(request.operation, mailbox.clone(), request.request_id)
+        let reply = dispatch(request.operation, access.clone(), request.request_id)
             .map(Response::Value)
             .map_err(io::Error::other)?;
-        if grant()? != mailbox {
+        if grant()? != access {
             return Err(denied());
         }
         Ok(reply)
     }
 
     fn reply_to_owner(&self, request: InboxRequest<'_>) -> io::Result<PairedReply> {
-        let mailbox = configured_owner_mailbox()?;
+        let access = if matches!(request.operation, InboxOp::SessionInbox { .. }) {
+            InboxAccess::SessionInbox
+        } else {
+            InboxAccess::OperatorMailbox(configured_owner_mailbox()?)
+        };
         let dispatch = self
             .0
             .as_ref()
             .ok_or_else(|| io::Error::other("workspace inbox is unavailable"))?;
-        let reply = dispatch(request.operation, mailbox, request.request_id)
+        let reply = dispatch(request.operation, access, request.request_id)
             .map(Response::Value)
             .unwrap_or_else(Response::error);
         Ok(PairedReply::Outcome(reply))
@@ -523,6 +556,9 @@ pub(in crate::cluster) fn route(
     };
     let access = allowed_route().ok_or_else(denied)?;
     let reply = match access {
+        PairedRoute::DeviceGrant if matches!(request.operation, InboxOp::SessionInbox { .. }) => {
+            return Err(denied());
+        }
         PairedRoute::DeviceGrant => {
             let forwarded = encode_relay(&RelayRequest {
                 device: &device,
