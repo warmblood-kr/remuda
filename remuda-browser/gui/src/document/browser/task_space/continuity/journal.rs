@@ -6,7 +6,7 @@ pub(super) struct Journal {
     pub(super) older: Option<String>,
     pub(super) before: Option<String>,
     #[serde(default)]
-    pub(super) pending: usize,
+    pending: usize,
     #[serde(default)]
     followups: bool,
     pub(super) ticket: String,
@@ -29,6 +29,7 @@ impl Decision {
 }
 #[derive(Deserialize, Default)]
 struct Entry {
+    decision: Option<String>,
     evidence: Option<Evidence>,
     question: Option<String>,
     reply: Option<String>,
@@ -150,6 +151,14 @@ impl Entry {
 }
 
 impl Journal {
+    pub(super) fn waiting_for_agent(&self) -> bool {
+        self.entries.iter().any(|item| {
+            item.review
+                .as_ref()
+                .is_some_and(|r| r.answer.is_empty() && !r.invitation.is_empty())
+        })
+    }
+
     fn choice(&self, item: &Entry, run: &str) -> Vec<String> {
         vec![
             String::new(),
@@ -242,7 +251,10 @@ impl Journal {
             if latest.reason != "-" {
                 panel = panel.child(format!("Why · {}", latest.reason));
             }
-            panel = panel.child(div().text_xs().child(format!("From note {}", latest.entry)));
+            panel = panel.child(div().text_xs().child(format!(
+                "Decision {} · From note {}",
+                latest.ticket, latest.entry
+            )));
             if open {
                 if task.library.is_some() {
                     panel = panel.child(control(
@@ -313,6 +325,13 @@ impl Journal {
         }
         let targets = targets(task);
         for item in &self.entries {
+            if let Some(ticket) = &item.decision {
+                panel = panel.child(
+                    div()
+                        .text_xs()
+                        .child(format!("Continued from decision {ticket}")),
+                );
+            }
             let status = match &item.review {
                 None => "Private".to_owned(),
                 Some(r) => {

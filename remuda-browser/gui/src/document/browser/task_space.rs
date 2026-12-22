@@ -297,6 +297,23 @@ impl Action {
 }
 
 impl Drive {
+    pub(super) fn offer_first_task(&mut self, window: &mut Window, cx: &mut Context<Browser>) {
+        let Some(Page::Index {
+            tasks,
+            start_ticket: Some(_),
+            ..
+        }) = &self.tasks
+        else {
+            return;
+        };
+        if tasks.is_empty() && self.task_title.is_none() {
+            self.task_title = Some(cx.new(|cx| {
+                gpui_kit::base::input::InputState::new(window, cx)
+                    .placeholder("What would you like to do?")
+            }));
+        }
+    }
+
     // Never compete with manual navigation or replay the request.
     pub(super) fn watch_task(&mut self, now: std::time::Instant) {
         let Some(Page::Detail {
@@ -320,7 +337,9 @@ impl Drive {
         if now < *due {
             return;
         }
-        *due = now + Duration::from_secs(5);
+        // Avoid repeatedly reading the artifact inventory for a long wait.
+        self.watch_count = self.watch_count.saturating_add(1);
+        *due = now + Duration::from_secs(if self.watch_count <= 12 { 5 } else { 30 });
         let action = DriveAction::Tasks(Action::Inspect(id.clone()));
         let worker = &mut self.opens[0];
         self.call = self.call.wrapping_add(1);
@@ -826,7 +845,7 @@ mod tests {
     fn new_task_submits_one_private_request(cx: &mut gpui::TestAppContext) {
         cx.update(crate::widgets::init_kit);
         let (actions, commands) = mpsc::sync_channel(2);
-        let (_reply, results) = mpsc::channel();
+        let (reply, results) = mpsc::channel();
         let ticket = "01ARZ3NDEKTSV4RRFFQ69G5FAW";
         let (view, cx) = cx.add_window_view(|window, cx| {
             let mut browser = Browser::local(None, cx.focus_handle(), cx);
@@ -844,17 +863,26 @@ mod tests {
                     next: None,
                 },
             );
-            drive.tasks = Some(Page::Index {
-                tasks: vec![],
-                choices: vec![],
-                start_ticket: Some(ticket.into()),
-            });
+            assert!(drive.send(DriveAction::Tasks(Action::Index)));
+            let (seq, action) = commands.try_recv().unwrap();
+            assert!(matches!(action, DriveAction::Tasks(Action::Index)));
+            reply
+                .send((
+                    seq,
+                    Ok(DriveResult::Tasks(Page::Index {
+                        tasks: vec![],
+                        choices: vec![],
+                        start_ticket: Some(ticket.into()),
+                    })),
+                ))
+                .unwrap();
             browser.drive = Some(drive);
             browser.select_drive(window, cx);
             browser
         });
-        let point = cx.debug_bounds("new-task").unwrap().center();
-        cx.simulate_click(point, gpui::Modifiers::none());
+        view.update_in(cx, |b, w, cx| {
+            b.tick(w, cx);
+        });
         view.update_in(cx, |b, w, cx| {
             let field = b.drive.as_ref().unwrap().task_title.clone().unwrap();
             field.update(cx, |input, cx| input.set_value("워크숍 안내", w, cx));

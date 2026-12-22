@@ -240,7 +240,16 @@ pub(super) fn method_preview(body: &str) -> Option<String> {
     Some(
         team.roles
             .into_iter()
-            .map(|r| format!("{} · {} / {} — {}", r.role, r.kind, r.model, r.prompt))
+            .map(|r| {
+                format!(
+                    "{} · {} / {} — {} · Skill {}",
+                    r.role,
+                    r.kind,
+                    r.model,
+                    r.prompt,
+                    r.skill.as_deref().unwrap_or("none")
+                )
+            })
             .collect::<Vec<_>>()
             .join("\n"),
     )
@@ -342,6 +351,16 @@ impl Editor {
                 if let Some(team) = &continuity.team {
                     if let Some(seat) = team.roles.iter().find(|s| s.role == run.role) {
                         panel = panel.child(seat.prompt.clone());
+                        if let Some(skill) = &seat.skill {
+                            panel = panel.child(format!("Required skill · {skill}"));
+                        }
+                        for rule in &team.guidance {
+                            if !rule.scope.starts_with("role:")
+                                || rule.scope.strip_prefix("role:") == Some(&run.role)
+                            {
+                                panel = panel.child(format!("{} · {}", rule.label, rule.body));
+                            }
+                        }
                     }
                     if let Some(g) = &team.instructions {
                         panel = panel.child(g.clone());
@@ -578,7 +597,10 @@ impl Continuity {
                 .bindings
                 .iter()
                 .any(|b| b.conversation.as_ref().is_some_and(|m| m.original))
-                || self.journal.as_ref().is_some_and(|j| j.pending > 0))
+                || self
+                    .journal
+                    .as_ref()
+                    .is_some_and(Journal::waiting_for_agent))
     }
     fn solo(&self) -> bool {
         self.team.as_ref().is_some_and(|team| team.roles.is_empty())
@@ -649,6 +671,14 @@ impl Continuity {
         }
         if let Some(d) = &self.delivery {
             panel = panel.child(d.request.clone());
+            let request = d.request.clone();
+            panel = panel.child(
+                action_button("task-copy-request", "Copy saved request").on_click(cx.listener(
+                    move |_, _, _, cx| {
+                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(request.clone()));
+                    },
+                )),
+            );
             if d.ready && open {
                 panel = panel.child(control(DELIVER, vec![d.ticket.clone()], cx));
             } else if d.failed {
@@ -660,7 +690,13 @@ impl Continuity {
         for result in &self.outcomes {
             panel = panel.child(result.clone());
         }
-        if open && self.restore_team && self.team.as_ref().is_some_and(|t| t.roles.len() > 1) {
+        if open
+            && self.restore_team
+            && self
+                .team
+                .as_ref()
+                .is_some_and(|t| t.roles.len() > 1 || t.roles.iter().any(|s| self.fresh(&s.role)))
+        {
             let fresh = self
                 .team
                 .iter()
@@ -728,12 +764,20 @@ impl Continuity {
             ));
         }
         let expanded = drive.team_options_for.as_deref() == Some(id);
-        if solo && open {
+        if open {
             let task = id.to_owned();
             let label = if expanded {
-                "Hide team options"
+                if solo {
+                    "Hide team options"
+                } else {
+                    "Hide guidance"
+                }
             } else {
-                "Team options"
+                if solo {
+                    "Team and guidance…"
+                } else {
+                    "Local guidance…"
+                }
             };
             panel = panel.child(
                 action_button("task-team-options", label)
@@ -746,7 +790,7 @@ impl Continuity {
                     })),
             );
         }
-        if let Some(team) = self.team.as_ref().filter(|_| !solo || expanded) {
+        if let Some(team) = self.team.as_ref().filter(|_| !solo || expanded || !open) {
             if open {
                 let defaults = vec![
                     String::new(),
@@ -766,7 +810,7 @@ impl Continuity {
                         .child(control(NOTE, vec![], cx)),
                 );
             }
-            if let Some(lib) = &self.library {
+            if let Some(lib) = self.library.as_ref().filter(|_| expanded) {
                 if open && !team.roles.is_empty() {
                     panel=panel.child("Local guidance · product and process reach all roles. Role rules reach that role only.");
                     let available = lib.iter().filter(|rule| {
