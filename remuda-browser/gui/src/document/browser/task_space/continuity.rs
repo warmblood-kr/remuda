@@ -505,7 +505,12 @@ impl Editor {
                                         .map(|input| input.read(cx).value().trim().to_owned())
                                         .collect()
                                 };
-                                if operation.verb == "method" {
+                                if operation.verb == "adopt" {
+                                    if values[0].is_empty() {
+                                        values[0] = "-".into();
+                                    }
+                                    values.splice(0..0, args[1..].iter().cloned());
+                                } else if operation.verb == "method" {
                                     values.push(args[3].clone());
                                 } else if operation.verb == "follow" {
                                     values.splice(0..0, args[1..].iter().cloned());
