@@ -94,6 +94,10 @@ struct Seat {
 }
 #[derive(Deserialize)]
 struct Execution {
+    recovery: Option<String>,
+    launched_by: Option<String>,
+    #[serde(default)]
+    changed: bool,
     previous: Option<String>,
     run: Option<String>,
     role: String,
@@ -1066,6 +1070,16 @@ impl Continuity {
                 .child(format!("{} · {} / {}", run.role, w.kind, w.model))
                 .child(w.dir.clone())
                 .child(format!("{} · {}", w.branch, w.head));
+            if let Some(parent) = &run.launched_by {
+                row = row.child(format!("Supervisor at launch · {parent}"));
+            }
+            if run.changed {
+                row = row
+                    .child("Launch settings changed since the last run. Review before restarting.");
+            }
+            if let Some(reason) = &run.recovery {
+                row = row.child(reason.clone());
+            }
             if let Some(alias) = &run.last {
                 row = row.child(format!(
                     "{} · {}",
@@ -1089,7 +1103,10 @@ impl Continuity {
                     .child(control(RECONCILE,vec![run.role.clone(),attempt.clone()],cx));
             } else if open && w.archived {
                 row = row.child(control(RESTORE, args, cx));
-            } else if let (true, Some(approval)) = (open, &run.approval) {
+            } else if let (true, Some(approval)) = (
+                open && run.recovery.is_none() && run.instance.is_none(),
+                &run.approval,
+            ) {
                 row = row.child(control(
                     RESUME,
                     vec![run.role.clone(), approval.clone()],
