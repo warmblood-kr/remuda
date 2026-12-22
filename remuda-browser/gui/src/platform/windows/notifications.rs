@@ -30,6 +30,18 @@ pub(crate) fn enable() {
     });
 }
 
+pub(crate) fn post_pairing() -> bool {
+    if !REGISTERED.get_or_init(|| register().is_ok()) {
+        return false;
+    }
+    winrt_notification::Toast::new(APPLICATION_ID)
+        .title("Remuda Browser paired")
+        .text1("The device accepted your cluster invitation.")
+        .sound(None)
+        .show()
+        .is_ok()
+}
+
 pub(crate) fn show(id: &str, title: &str, body: &str, sound: bool) {
     let (id, title, body) = (id.to_owned(), title.to_owned(), body.to_owned());
     std::thread::spawn(move || {

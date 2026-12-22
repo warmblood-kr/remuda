@@ -20,10 +20,11 @@ const CHECK_DEADLINE: Duration = Duration::from_secs(20);
 /// How long the leaving node waits for each peer's answer.
 const ASK_TIMEOUT: Duration = Duration::from_secs(29);
 /// Deleted from the moved folder: the node key and membership.
-pub const FORGOTTEN_FILES: [&str; 4] = [
+pub const FORGOTTEN_FILES: [&str; 5] = [
     "identity.key",
     "authorized_nodes.json",
     "join_tokens.json",
+    super::join_token::PAIRING_RECEIPTS_FILE,
     "revoked_notice.json",
 ];
 

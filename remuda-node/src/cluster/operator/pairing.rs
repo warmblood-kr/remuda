@@ -727,6 +727,8 @@ mod tests {
                     .unwrap(),
                 line
             );
+            let web_link = link.replacen("remuda-browser", "https", 1);
+            assert!(PairedInvitation::decode_browser_link(&web_link).is_err());
             let legacy = link
                 .replacen("remuda-browser", "remuda-ipad", 1)
                 .replace('+', "%20");

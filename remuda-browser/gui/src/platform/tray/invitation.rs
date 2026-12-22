@@ -5,8 +5,14 @@ use gpui::{
 };
 use gpui_kit::base::Button;
 use qrcodegen::{QrCode, QrCodeEcc};
-use remuda::cluster::operator::pairing::PairedInvitation;
-use std::{io, sync::Arc};
+use remuda::cluster::{
+    membership::join_token::BrowserPairingReceipt, operator::pairing::PairedInvitation,
+};
+use std::{
+    io,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 const TITLE: &str = "Invite Remuda Browser";
 
@@ -18,6 +24,7 @@ struct Invitation {
 enum Stage {
     Loading,
     Ready(Invitation),
+    Accepted,
     Failed(String),
 }
 
@@ -45,7 +52,7 @@ pub(super) fn open() {
                     let mut view = InviteWindow {
                         stage: Stage::Loading,
                     };
-                    view.start(cx);
+                    view.start(window, cx);
                     view
                 })
             },
@@ -61,7 +68,7 @@ pub(super) fn open() {
     });
 }
 
-fn mint() -> io::Result<Invitation> {
+fn mint() -> io::Result<(Invitation, BrowserPairingReceipt)> {
     let cli = super::installed_cli()?;
     let output = super::cli_command(&cli, &["cluster", "invite", "--owner"]).output()?;
     if !output.status.success() {
@@ -77,26 +84,81 @@ fn mint() -> io::Result<Invitation> {
         ));
     }
     let link = invite.browser_link()?;
-    Ok(Invitation {
+    let receipt = BrowserPairingReceipt::open(&invite.issuer().token)?;
+    let invitation = Invitation {
         fingerprint: invite.issuer().issuer_fingerprint.clone(),
         code: Arc::new(QrCode::encode_text(&link, QrCodeEcc::Medium).map_err(io::Error::other)?),
-    })
+    };
+    Ok((invitation, receipt))
 }
 
 impl InviteWindow {
-    fn start(&mut self, cx: &mut Context<Self>) {
+    fn start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.stage = Stage::Loading;
         cx.notify();
-        let result = cx.background_executor().spawn(async move { mint() });
-        cx.spawn(async move |view, cx| {
-            let stage = match result.await {
-                Ok(invite) => Stage::Ready(invite),
-                Err(error) => Stage::Failed(error.to_string()),
+        let executor = cx.background_executor().clone();
+        let result = executor.spawn(async move { mint() });
+        cx.spawn_in(window, async move |view, cx| {
+            let (invitation, receipt) = match result.await {
+                Ok(result) => result,
+                Err(error) => {
+                    let _ = view.update_in(cx, |view, _, cx| {
+                        view.stage = Stage::Failed(error.to_string());
+                        cx.notify();
+                    });
+                    return;
+                }
             };
-            let _ = view.update(cx, |view, cx| {
-                view.stage = stage;
-                cx.notify();
-            });
+            if view
+                .update_in(cx, |view, _, cx| {
+                    view.stage = Stage::Ready(invitation);
+                    cx.notify();
+                })
+                .is_err()
+            {
+                return;
+            }
+
+            let deadline = Instant::now() + Duration::from_secs(600);
+            let accepted = loop {
+                let receipt = receipt.clone();
+                match executor.spawn(async move { receipt.accepted() }).await {
+                    Ok(false) | Err(_) if Instant::now() < deadline => {
+                        executor.timer(Duration::from_secs(1)).await;
+                    }
+                    result => break result,
+                }
+            };
+            let stage = match accepted {
+                Ok(true) => Stage::Accepted,
+                Ok(false) => Stage::Failed(
+                    "No pairing confirmation arrived before the invitation expired.".into(),
+                ),
+                Err(_) => Stage::Failed("Could not check the invitation on this node.".into()),
+            };
+            let accepted = matches!(stage, Stage::Accepted);
+            if view
+                .update_in(cx, |view, _, cx| {
+                    view.stage = stage;
+                    cx.notify();
+                })
+                .is_err()
+                || !accepted
+            {
+                return;
+            }
+            #[cfg(target_os = "macos")]
+            let posted = crate::platform::notifications::macos::post_pairing()
+                .recv()
+                .await
+                .unwrap_or(false);
+            #[cfg(windows)]
+            let posted = executor
+                .spawn(async { crate::platform::windows::notifications::post_pairing() })
+                .await;
+            if posted {
+                let _ = view.update_in(cx, |_, window, _| window.remove_window());
+            }
         })
         .detach();
     }
@@ -166,14 +228,23 @@ impl Render for InviteWindow {
                     )
                     .child("Scan with your phone or tablet camera and compare the fingerprints.")
                     .child(div().text_xs().child(invitation.fingerprint.clone()))
-                    .child(div().text_sm().text_color(rgb(colors.muted)).child(
-                        "Read/write Terminal and Conversation · Single use · Expires after 10 minutes",
-                    ));
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(rgb(colors.muted))
+                            .child("Read/write access · Single use · Expires after 10 minutes"),
+                    );
+            }
+            Stage::Accepted => {
+                root = root.child("Remuda Browser paired successfully.").child(
+                    control("close-invitation", "Done")
+                        .on_click(|_, window, _| window.remove_window()),
+                );
             }
             Stage::Failed(error) => {
                 root = root.child(error.clone()).child(
                     control("retry-invite", "Retry")
-                        .on_click(cx.listener(|this, _, _, cx| this.start(cx))),
+                        .on_click(cx.listener(|this, _, window, cx| this.start(window, cx))),
                 );
             }
         }

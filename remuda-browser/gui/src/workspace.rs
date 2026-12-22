@@ -1545,6 +1545,7 @@ fn open_app() {
     if destination.is_none() {
         let app = gpui_platform::application();
         let (sender, events) = async_channel::bounded(8);
+        crate::platform::ios::invitation_scanner::install(sender.clone());
         app.on_open_urls(move |urls| {
             for url in urls {
                 let _ = sender.try_send(crate::MobileEvent::OpenUrl(url));
@@ -1554,7 +1555,8 @@ fn open_app() {
             app,
             Arc::new(crate::platform::ios::credentials::Keychain),
             events,
-            WorkspacePlatform::current(),
+            WorkspacePlatform::current()
+                .with_invitation_scanner(crate::platform::ios::invitation_scanner::open),
             |cx| crate::platform::mobile_font::register_terminal_font(cx),
         );
         return;

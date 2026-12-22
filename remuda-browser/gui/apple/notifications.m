@@ -148,6 +148,25 @@ void remuda_macos_notification_action(bool requestPermission, const char *testID
     }];
 }
 
+void remuda_macos_post_pairing(void *context, void (*complete)(void *, bool)) {
+    UNUserNotificationCenter *center = remuda_notification_center();
+    if (center == nil) {
+        complete(context, false);
+        return;
+    }
+    [center getNotificationSettingsWithCompletionHandler:^(UNNotificationSettings *settings) {
+        RemudaNotificationResult status = remuda_notification_status(settings);
+        if (status != RemudaBannersOn &&
+            (status != RemudaBannersOff || settings.notificationCenterSetting != UNNotificationSettingEnabled)) {
+            complete(context, false);
+            return;
+        }
+        remuda_submit_notification(center, NSUUID.UUID.UUIDString,
+            @"Remuda Browser paired", @"The device accepted your cluster invitation.", false,
+            ^(NSError *error) { complete(context, error == nil); });
+    }];
+}
+
 bool remuda_macos_open_notification_settings(void) {
     NSWorkspace *workspace = NSWorkspace.sharedWorkspace;
     NSURL *url = [NSURL URLWithString:@"x-apple.systempreferences:com.apple.Notifications-Settings.extension"];

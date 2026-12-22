@@ -5,8 +5,8 @@ The iPad app uses the shared GPUI workspace. Its display name is
 `remuda-browser://pair` invitations and the earlier `remuda-ipad://pair` links.
 
 The new bundle installs separately from `dev.remuda.ipad-local`. It has its
-own app data and Keychain access group. Open the new app and paste a new
-cluster invitation to pair it.
+own app data and Keychain access group. In **Clusters**, choose **Scan QR**
+or **Paste Invitation**, then confirm the issuing node's fingerprint to pair.
 
 ## Build
 

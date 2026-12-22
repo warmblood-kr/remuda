@@ -17,6 +17,8 @@ use std::time::SystemTime;
 use zeroize::Zeroizing;
 
 const TOKEN_FILE: &str = "join_tokens.json";
+pub(super) const PAIRING_RECEIPTS_FILE: &str = "browser_pairing_receipts.json";
+const MAX_PAIRING_RECEIPTS: usize = 40;
 const TOKEN_LIFETIME_SECONDS: u64 = 10 * 60;
 const MAX_OUTSTANDING_TOKENS: usize = 16;
 const MAX_TOKEN_FILE_SIZE: usize = 8 * 1024;
@@ -39,6 +41,39 @@ pub struct JoinTokenStore {
     directory: PathBuf,
     clock: Arc<dyn WallClock>,
     cache: Mutex<TokenCache>,
+}
+
+/// Local observation of one owner invitation without retaining its bearer token.
+#[derive(Clone)]
+pub struct BrowserPairingReceipt {
+    directory: PathBuf,
+    hash: String,
+}
+
+impl BrowserPairingReceipt {
+    pub fn open(token: &str) -> io::Result<Self> {
+        Self::at(storage::cluster_state_dir()?.join("cluster"), token)
+    }
+
+    fn at(directory: PathBuf, token: &str) -> io::Result<Self> {
+        Ok(Self {
+            directory,
+            hash: owner_token_hash(token)?,
+        })
+    }
+
+    pub fn accepted(&self) -> io::Result<bool> {
+        let now = crate::SystemWallClock::new().unix_seconds();
+        self.accepted_at(now)
+    }
+
+    fn accepted_at(&self, now: u64) -> io::Result<bool> {
+        Ok(load_pairing_receipts(&self.directory)?
+            .iter()
+            .any(|record| {
+                record.expires_at_unix_seconds > now && hashes_equal(&record.hash, &self.hash)
+            }))
+    }
 }
 
 #[derive(Default)]
@@ -204,8 +239,14 @@ impl JoinTokenStore {
                 "invalid client public key",
             ));
         }
-        let owner = self.consume_hash(owner_token_hash(token)?, || {
-            self.write_client_grant(peer_key, Some(OWNER_WORKSPACE_GRANT))
+        let owner_hash = owner_token_hash(token)?;
+        let owner = self.consume_hash(owner_hash.clone(), || {
+            self.write_client_grant(peer_key, Some(OWNER_WORKSPACE_GRANT))?;
+            if let Err(error) = self.record_browser_pairing(owner_hash) {
+                // The grant and token consumption are already committed.
+                eprintln!("remuda: could not record Browser pairing confirmation: {error}");
+            }
+            Ok(())
         });
         let terminal = match owner {
             Err(error) if error.kind() == io::ErrorKind::PermissionDenied => self
@@ -221,6 +262,22 @@ impl JoinTokenStore {
                 }),
             result => result,
         }
+    }
+
+    // Called within the same cluster state lock as grant admission.
+    fn record_browser_pairing(&self, hash: String) -> io::Result<()> {
+        let now = self.clock.unix_seconds();
+        let mut receipts = load_pairing_receipts(&self.directory)?;
+        receipts.retain(|record| record.expires_at_unix_seconds > now);
+        if receipts.len() == MAX_PAIRING_RECEIPTS {
+            receipts.remove(0);
+        }
+        receipts.push(TokenRecord {
+            hash,
+            expires_at_unix_seconds: now.saturating_add(TOKEN_LIFETIME_SECONDS),
+        });
+        let data = serde_json::to_vec(&receipts).map_err(io::Error::other)?;
+        storage::atomic_write(&self.directory.join(PAIRING_RECEIPTS_FILE), &data)
     }
 
     pub(crate) fn client_is_paired(&self, peer_key: &[u8]) -> bool {
@@ -661,6 +718,27 @@ impl TokenState {
         }
         self.last_observed_unix_seconds = now;
     }
+}
+
+fn load_pairing_receipts(directory: &Path) -> io::Result<Vec<TokenRecord>> {
+    let file = directory.join(PAIRING_RECEIPTS_FILE);
+    let bytes = match crate::cluster::identity::sealed::read_private_file(
+        &file,
+        "Browser pairing receipts",
+        MAX_TOKEN_FILE_SIZE,
+    ) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(error),
+    };
+    let records: Vec<TokenRecord> = serde_json::from_slice(&bytes).map_err(io::Error::other)?;
+    if records.len() > MAX_PAIRING_RECEIPTS {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "too many Browser pairing receipts",
+        ));
+    }
+    Ok(records)
 }
 
 fn load_state(directory: &Path, now: u64) -> io::Result<TokenState> {
@@ -1174,8 +1252,16 @@ mod tests {
         let device = [7; 32];
         let other = [8; 32];
 
+        let receipt = BrowserPairingReceipt::at(directory.0.clone(), &owner.token).unwrap();
+        let other_invite = store.mint_owner().unwrap();
+        let other_receipt =
+            BrowserPairingReceipt::at(directory.0.clone(), &other_invite.token).unwrap();
         assert!(store.verify_and_consume(&owner.token).is_err());
+        assert!(!receipt.accepted_at(100).unwrap());
         store.pair_client(&owner.token, &device).unwrap();
+        assert!(receipt.accepted_at(100).unwrap());
+        assert!(!other_receipt.accepted_at(100).unwrap());
+        assert!(!receipt.accepted_at(100 + TOKEN_LIFETIME_SECONDS).unwrap());
         assert!(store.client_owns_workspace(&device));
         assert!(store.client_may_send_terminal_input(&device));
         assert!(store.pair_client(&owner.token, &other).is_err());
@@ -1186,9 +1272,12 @@ mod tests {
         assert!(store.client_owns_workspace(&device));
         assert!(store.revoke_owner(&device).unwrap());
         let fresh = store.mint_owner().unwrap();
+        let fresh_receipt = BrowserPairingReceipt::at(directory.0.clone(), &fresh.token).unwrap();
         assert!(store.pair_client(&fresh.token, &device).is_err());
+        assert!(!fresh_receipt.accepted_at(100).unwrap());
         assert!(!store.client_is_paired(&device));
         store.pair_client(&fresh.token, &other).unwrap();
+        assert!(fresh_receipt.accepted_at(100).unwrap());
         assert!(store.client_owns_workspace(&other));
     }
 

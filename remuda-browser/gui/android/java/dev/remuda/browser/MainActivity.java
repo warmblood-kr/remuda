@@ -69,6 +69,12 @@ public final class MainActivity extends GpuiInputActivity {
         openLink(getIntent());
     }
 
+    public void scanInvitation() {
+        runOnUiThread(() -> {
+            if (!isFinishing()) startActivity(new Intent(this, InvitationScannerActivity.class));
+        });
+    }
+
     public void enableNotifications() {
         runOnUiThread(() -> {
             if (Build.VERSION.SDK_INT >= 33 && !notificationPermissionAsked
