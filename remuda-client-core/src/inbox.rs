@@ -1,7 +1,8 @@
 //! Inbox projections and authenticated service ports shared by workspace views.
 
 pub use remuda_core::workspace::cluster_inbox::{
-    HistoryCursor, HistoryDirection, ReplyCursor, WorkspaceInboxOp,
+    HistoryCursor, HistoryDirection, ReplyCursor, SessionHistoryScope, SessionHistorySource,
+    WorkspaceInboxOp,
 };
 use remuda_core::{protocol::Response, workspace::inbox::InboxOp};
 use serde::{Deserialize, Serialize};
@@ -354,6 +355,16 @@ impl InboxSource {
             destination,
             remote_node: None,
         }
+    }
+
+    pub fn relative_node(&self, selection: &Selection) -> Option<String> {
+        selection
+            .peer
+            .as_deref()
+            .or(self.default_home.as_deref())
+            .or(self.remote_node.as_deref())
+            .filter(|node| *node != self.destination)
+            .map(str::to_owned)
     }
 
     pub fn destination(&self) -> &str {
@@ -824,13 +835,7 @@ impl Request {
             Some(selection) => {
                 // The operation's target is relative to the storage node,
                 // independent of the list that supplied this thread source.
-                let node = selection
-                    .peer
-                    .as_deref()
-                    .or(source.default_home.as_deref())
-                    .or(source.remote_node.as_deref())
-                    .filter(|node| *node != source.destination)
-                    .map(str::to_owned);
+                let node = source.relative_node(selection);
                 self.selected_operation(selection, node)
             }
             None => self.archive_operation(),

@@ -111,18 +111,32 @@ fn approved(request: &WorkspaceInboxOp, sources: &[String], calls: &[Call]) -> b
                 (
                     WorkspaceInboxOp::History {
                         direction, cursors, ..
+                    }
+                    | WorkspaceInboxOp::SessionHistory {
+                        direction, cursors, ..
                     },
                     InboxOp::History {
-                        session: None,
-                        instance_id: None,
-                        node: None,
+                        session,
+                        instance_id,
+                        node,
                         thread_id: None,
                         before_seq,
                         after_seq,
                     },
                 ) => {
+                    let scope_matches = match request {
+                        WorkspaceInboxOp::SessionHistory { target, .. } => {
+                            target.sources.get(&call.source).is_some_and(|source| {
+                                session.as_ref() == Some(&target.session)
+                                    && instance_id.as_ref() == Some(&target.instance_id)
+                                    && *node == source.node
+                            })
+                        }
+                        _ => session.is_none() && instance_id.is_none() && node.is_none(),
+                    };
                     let cursor = cursors.get(&call.source);
-                    call.request_id.is_none()
+                    scope_matches
+                        && call.request_id.is_none()
                         && match direction {
                             HistoryDirection::Older => {
                                 after_seq.is_none()
@@ -193,11 +207,15 @@ fn execute(
 ) -> Response {
     let only = match &request {
         WorkspaceInboxOp::History { only_sources, .. }
+        | WorkspaceInboxOp::SessionHistory { only_sources, .. }
         | WorkspaceInboxOp::ReplyEvents { only_sources, .. } => only_sources.as_ref(),
         _ => None,
     };
     if let Some(only) = only {
         sources.retain(|source| only.contains(source));
+    }
+    if let WorkspaceInboxOp::SessionHistory { target, .. } = &request {
+        sources.retain(|source| target.sources.contains_key(source));
     }
     if let WorkspaceInboxOp::Scoped {
         source,
@@ -228,7 +246,9 @@ fn execute(
     let write = request.is_write();
     let overview = matches!(
         request,
-        WorkspaceInboxOp::History { .. } | WorkspaceInboxOp::ReplyEvents { .. }
+        WorkspaceInboxOp::History { .. }
+            | WorkspaceInboxOp::SessionHistory { .. }
+            | WorkspaceInboxOp::ReplyEvents { .. }
     );
     let outcomes = dispatch_calls(&calls, write, overview, dispatch);
     let result =

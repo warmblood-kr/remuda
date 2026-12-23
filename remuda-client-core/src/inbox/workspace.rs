@@ -79,10 +79,16 @@ impl WorkspaceHistory {
     }
 
     pub fn into_page(self) -> Page {
-        let source = |destination| InboxSource {
-            destination,
-            remote_node: None,
-            default_home: self.default_home.clone(),
+        self.into_page_with(|_| None)
+    }
+
+    pub fn into_page_with(self, known: impl Fn(&str) -> Option<InboxSource>) -> Page {
+        let source = |destination: String| {
+            known(&destination).unwrap_or_else(|| InboxSource {
+                destination,
+                remote_node: None,
+                default_home: self.default_home.clone(),
+            })
         };
         Page {
             messages: self
@@ -193,6 +199,8 @@ fn unsupported(reason: &str) -> bool {
         || first.starts_with("unknown variant `scoped`, expected ")
         || first.contains("could not read the request: unknown variant `reply_events`")
         || first.starts_with("unknown variant `reply_events`, expected ")
+        || first.contains("could not read the request: unknown variant `session_history`")
+        || first.starts_with("unknown variant `session_history`, expected ")
         || matches!(
             first,
             "unsupported workspace inbox operation"
