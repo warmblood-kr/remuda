@@ -2090,7 +2090,9 @@ fn paired_inbox_reply(
                 } else {
                     inbox::paired_routes(key, is_owner)
                         .and_then(|routes| {
-                            serde_json::to_string(&routes).map_err(io::Error::other)
+                            let mut payload = serde_json::to_value(routes)?;
+                            payload["workspace_v1"] = state.owner_inbox.supports_workspace().into();
+                            serde_json::to_string(&payload).map_err(io::Error::other)
                         })
                         .map(|routes| inbox::PairedReply::Outcome(Response::Value(routes)))
                 };

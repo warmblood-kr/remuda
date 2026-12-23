@@ -418,6 +418,10 @@ impl Home {
         Self(Some(Arc::new(dispatch)), None)
     }
 
+    pub(in crate::cluster) fn supports_workspace(&self) -> bool {
+        self.1.is_some()
+    }
+
     pub(crate) fn with_workspace(mut self, image: crate::script::image::Image) -> Self {
         self.1 = Some(image);
         self
