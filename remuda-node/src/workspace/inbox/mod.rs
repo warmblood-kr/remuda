@@ -133,6 +133,10 @@ impl Inbox for PairedInboxRequest<'_> {
 }
 
 impl Inbox for PairedInbox {
+    fn workspace_inbox(&self, op: &WorkspaceInboxOp) -> io::Result<Response> {
+        self.0.workspace_inbox(op)
+    }
+
     fn supports(&self, selection: &Selection) -> bool {
         selection.peer.is_some()
     }
