@@ -1,6 +1,7 @@
 //! Last observed workspace catalog, independent of polling and presentation.
 
-use crate::session::identity::SnapshotFreshness;
+use crate::session::identity::{remote_leader_is_current, SelectedSession, SnapshotFreshness};
+use crate::session::registry::RemoteTeamLeader;
 
 /// Exact ephemeral session instance in a workspace. A durable Inbox thread
 /// has its own identity and may outlive this selection.
@@ -10,6 +11,28 @@ pub struct Selection {
     pub peer: Option<String>,
     pub name: String,
     pub instance: String,
+}
+
+/// Resolve a remote leader from one current catalog source.
+/// Include unusable sources when checking for duplicate fingerprints.
+/// The caller determines which observations are usable.
+pub fn remote_leader_source<'a, Source>(
+    claim: &RemoteTeamLeader,
+    member_node: &str,
+    sources: impl IntoIterator<Item = (&'a str, Source)>,
+    observe: impl FnOnce(&Source, &str, &str) -> SelectedSession,
+) -> Option<Source> {
+    let mut matching = sources
+        .into_iter()
+        .filter(|(node, _)| *node == claim.node_fingerprint);
+    let (node, source) = matching.next()?;
+    if matching.next().is_some() {
+        return None;
+    }
+    remote_leader_is_current(claim, member_node, node, |name, instance| {
+        observe(&source, name, instance)
+    })
+    .then_some(source)
 }
 
 /// A failed refresh keeps the old rows for display but withdraws their authority.
@@ -91,6 +114,58 @@ impl<Row> std::ops::Deref for CatalogSnapshot<Row> {
 #[cfg(test)]
 mod tests {
     use super::CatalogSnapshot;
+
+    #[test]
+    fn remote_team_leader_requires_one_current_source_and_recovers() {
+        use crate::session::identity::SelectedSession;
+        use crate::session::registry::{RemoteTeamLeader, TeamLeader};
+
+        const PRIMARY: &str = "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+        const PEER: &str = "SHA256:BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBA";
+        let claim = RemoteTeamLeader {
+            node_fingerprint: PEER.into(),
+            leader: TeamLeader {
+                name: "studio".into(),
+                instance_id: "original".into(),
+            },
+        };
+        let sources = [(PRIMARY, 1), (PEER, 2)];
+        let observe = |source: &u8, name: &str, instance: &str| {
+            assert_eq!((*source, name, instance), (2, "studio", "original"));
+            SelectedSession::Current(0)
+        };
+
+        assert_eq!(
+            super::remote_leader_source(&claim, PRIMARY, sources, observe),
+            Some(2)
+        );
+        assert_eq!(
+            super::remote_leader_source(&claim, PRIMARY, [(PEER, 2), (PEER, 3)], |_, _, _| {
+                panic!("ambiguous sources must not be observed")
+            }),
+            None
+        );
+        assert_eq!(
+            super::remote_leader_source(&claim, PEER, sources, |_, _, _| {
+                panic!("a same-node claim must not be observed")
+            }),
+            None
+        );
+        for unavailable in [
+            SelectedSession::Stale,
+            SelectedSession::Replaced,
+            SelectedSession::Unavailable(0),
+        ] {
+            assert_eq!(
+                super::remote_leader_source(&claim, PRIMARY, sources, |_, _, _| unavailable),
+                None
+            );
+        }
+        assert_eq!(
+            super::remote_leader_source(&claim, PRIMARY, sources, observe),
+            Some(2)
+        );
+    }
 
     #[test]
     fn failure_retains_display_rows_and_only_a_new_observation_restores_authority() {
