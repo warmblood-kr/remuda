@@ -55,7 +55,7 @@ impl WorkspaceHistory {
                 {
                     return Err(io::Error::new(
                         io::ErrorKind::Unsupported,
-                        "An authorized mailbox requires the previous Inbox history protocol",
+                        "An authorized mailbox requires a direct Inbox history read",
                     ));
                 }
                 Ok(page)
@@ -127,9 +127,50 @@ fn unsupported(reason: &str) -> bool {
         "Butler workspace Inbox v1 is unavailable"
             | "runtime error: Butler workspace Inbox v1 is unavailable"
     ) || first.contains("could not read the request: unknown variant `LocalWorkspaceInboxV1`")
+        || first.contains("could not read the request: unknown variant `scoped`")
+        || first.starts_with("unknown variant `scoped`, expected ")
+        || matches!(
+            first,
+            "unsupported workspace inbox operation"
+                | "runtime error: unsupported workspace inbox operation"
+        )
 }
 
-pub(super) fn reply_all(
+pub(super) fn scoped(
+    inbox: &dyn Inbox,
+    request: &Request,
+    source: Option<&InboxSource>,
+    operation: &remuda_core::workspace::inbox::InboxOp,
+    request_id: Option<&str>,
+) -> Option<Result<Reply, Failure>> {
+    if !WorkspaceInboxOp::allows_scoped(operation) {
+        return None;
+    }
+    let request_id = match (request_id, operation.is_write()) {
+        (Some(id), _) => Some(id.to_owned()),
+        (None, true) => match crate::new_request_id() {
+            Ok(id) => Some(id),
+            Err(error) => {
+                return Some(Err(Failure {
+                    message: error.to_string(),
+                    uncertain: false,
+                }))
+            }
+        },
+        (None, false) => None,
+    };
+    invoke(
+        inbox,
+        request,
+        &WorkspaceInboxOp::Scoped {
+            source: source.map(|source| source.destination().to_owned()),
+            operation: operation.clone(),
+            request_id,
+        },
+    )
+}
+
+pub(super) fn invoke(
     inbox: &dyn Inbox,
     request: &Request,
     operation: &WorkspaceInboxOp,
@@ -141,6 +182,8 @@ pub(super) fn reply_all(
         Denied,
         Rejected { reason: String },
         Uncertain,
+        Legacy,
+        Deferred,
     }
     let settled = |message| {
         Err(Failure {
@@ -167,6 +210,7 @@ pub(super) fn reply_all(
                 .ok_or_else(|| Failure::unknown(request)),
             Ok(Answer::Denied) => settled("Inbox access denied. Draft kept.".into()),
             Ok(Answer::Rejected { reason }) => settled(reason),
+            Ok(Answer::Legacy | Answer::Deferred) if !operation.is_write() => return None,
             _ => unconfirmed(),
         },
         _ => unconfirmed(),

@@ -62,3 +62,46 @@ fn reply_all_does_not_fall_back_if_a_write_may_have_committed() {
     );
     assert_eq!(connection.legacy.load(Ordering::Relaxed), 1);
 }
+
+#[test]
+fn selected_inbox_keeps_the_exact_profile_scope_at_the_shared_boundary() {
+    let selection = Selection {
+        name: "probe".into(),
+        instance: "exact".into(),
+        peer: Some("peer".into()),
+    };
+    let request = Request::History {
+        thread_id: None,
+        before_seq: Some(12),
+        after_seq: None,
+    };
+    let connection = Connection {
+        legacy: AtomicUsize::new(0),
+        respond: |op| {
+            let WorkspaceInboxOp::Scoped {
+                source,
+                operation,
+                request_id: None,
+            } = op
+            else {
+                panic!("selected history was not scoped")
+            };
+            assert_eq!(source.as_deref(), Some("origin"));
+            assert!(
+                matches!(operation, InboxOp::History { session: Some(session), instance_id: Some(instance),
+                node: Some(peer), before_seq: Some(12), .. }
+                if session == "probe" && instance == "exact" && peer == "peer")
+            );
+            Ok(Response::Value(
+                r#"{"status":"ok","value":{"messages":[],"previous_before_seq":9}}"#.into(),
+            ))
+        },
+    };
+    let result = request.read_at(
+        &connection,
+        &InboxSource::local("origin".into()),
+        Some(&selection),
+    );
+    assert!(matches!(result, Ok(Reply::Page(page)) if page.previous_before_seq == Some(9)));
+    assert_eq!(connection.legacy.load(Ordering::Relaxed), 0);
+}

@@ -134,7 +134,18 @@ impl Inbox for PairedInboxRequest<'_> {
 
 impl Inbox for PairedInbox {
     fn workspace_inbox(&self, op: &WorkspaceInboxOp) -> io::Result<Response> {
-        self.0.workspace_inbox(op)
+        match op {
+            WorkspaceInboxOp::Scoped {
+                source: None,
+                operation,
+                request_id,
+            } => self.0.workspace_inbox(&WorkspaceInboxOp::Scoped {
+                source: Some(self.0.inbox_home().to_owned()),
+                operation: operation.clone(),
+                request_id: request_id.clone(),
+            }),
+            _ => self.0.workspace_inbox(op),
+        }
     }
 
     fn supports(&self, selection: &Selection) -> bool {

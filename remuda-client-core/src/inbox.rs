@@ -504,7 +504,7 @@ impl ScopedRequest {
                 text: text.clone(),
                 request_id: request_id.clone(),
             };
-            if let Some(result) = workspace::reply_all(inbox, &self.request, &operation) {
+            if let Some(result) = workspace::invoke(inbox, &self.request, &operation) {
                 return result;
             }
         }
@@ -857,7 +857,8 @@ impl Request {
     }
 
     fn execute_command(&self, inbox: &dyn Inbox, command: InboxOp) -> Result<Reply, Failure> {
-        self.decode_response(inbox.request(command))
+        workspace::scoped(inbox, self, None, &command, None)
+            .unwrap_or_else(|| self.decode_response(inbox.request(command)))
     }
 
     fn execute_at(
@@ -867,8 +868,10 @@ impl Request {
         command: InboxOp,
         request_id: Option<&str>,
     ) -> Result<Reply, Failure> {
-        let mut reply =
-            self.decode_response(inbox.request_at(&source.destination, command, request_id))?;
+        let mut reply = workspace::scoped(inbox, self, Some(source), &command, request_id)
+            .unwrap_or_else(|| {
+                self.decode_response(inbox.request_at(&source.destination, command, request_id))
+            })?;
         match &mut reply {
             Reply::Page(page) => {
                 for message in &mut page.messages {

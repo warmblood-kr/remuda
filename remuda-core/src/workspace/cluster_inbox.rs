@@ -1,5 +1,6 @@
 //! Version 1 of the connected node's workspace Inbox operation contract.
 
+use super::inbox::InboxOp;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -35,6 +36,13 @@ pub enum WorkspaceInboxOp {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         only_sources: Option<Vec<String>>,
     },
+    /// An existing selected operation at its exact mailbox. The default
+    /// source is used only for a port that already addresses that mailbox.
+    Scoped {
+        source: Option<String>,
+        operation: InboxOp,
+        request_id: Option<String>,
+    },
     ReplyAll {
         source: String,
         message_id: String,
@@ -45,7 +53,32 @@ pub enum WorkspaceInboxOp {
 
 impl WorkspaceInboxOp {
     pub fn is_write(&self) -> bool {
-        matches!(self, Self::ReplyAll { .. })
+        match self {
+            Self::ReplyAll { .. } => true,
+            Self::Scoped { operation, .. } => operation.is_write(),
+            Self::History { .. } => false,
+        }
+    }
+
+    pub fn allows_scoped(operation: &InboxOp) -> bool {
+        matches!(
+            operation,
+            InboxOp::List { .. }
+                | InboxOp::Send { .. }
+                | InboxOp::Reply { .. }
+                | InboxOp::SendMany { .. }
+                | InboxOp::ReplyMany { .. }
+                | InboxOp::Forward { .. }
+                | InboxOp::ThreadRoster { .. }
+                | InboxOp::ThreadSend { .. }
+                | InboxOp::ThreadAdmit { .. }
+                | InboxOp::ThreadRemove { .. }
+                | InboxOp::History {
+                    session: Some(_),
+                    instance_id: Some(_),
+                    ..
+                }
+        )
     }
 }
 
@@ -53,6 +86,7 @@ impl std::fmt::Debug for WorkspaceInboxOp {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter.write_str(match self {
             Self::History { .. } => "WorkspaceInboxOp::History",
+            Self::Scoped { .. } => "WorkspaceInboxOp::Scoped",
             Self::ReplyAll { .. } => "WorkspaceInboxOp::ReplyAll",
         })
     }
