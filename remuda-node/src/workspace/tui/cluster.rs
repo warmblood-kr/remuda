@@ -11,7 +11,7 @@ use crate::workspace::catalog::remote::{
     RemoteInputTransport, RemoteNodeSnapshot, RemoteSelection as RemotePollSelection,
     RemoteSessionSnapshot, RemoteSnapshot, RemoteSource, RemoteState,
 };
-use crate::workspace::tui::{conversation, documents as tui_documents};
+use crate::workspace::tui::{attention, conversation, documents as tui_documents};
 use close_request::confirmed_close;
 use composer::{ComposerAction, LineComposer};
 use confirm::{Confirmation, Decision};
@@ -195,6 +195,7 @@ pub struct ClusterUi {
     snapshot_at: Option<Duration>,
     query: Option<String>,
     attention_only: bool,
+    attention: attention::Attention,
     composer: LineComposer,
     keymap: crate::terminal::keybindings::Snapshot,
     composer_focused: bool,
@@ -579,6 +580,7 @@ impl ClusterUi {
             snapshot_at: None,
             query: None,
             attention_only: false,
+            attention: attention::Attention::default(),
             composer: LineComposer::default(),
             keymap: crate::terminal::keybindings::Snapshot::default(),
             composer_focused: false,
@@ -936,7 +938,7 @@ impl ClusterUi {
             && self.keymap.resolve("cluster.runtime", key).is_none()
     }
 
-    fn conversation_target(&self) -> Option<Selection> {
+    fn current_session_target(&self) -> Option<Selection> {
         match self.current_tree_selection() {
             TreeSelection::LocalSession(index) => {
                 let row = self.sessions.get(index)?;
@@ -2375,8 +2377,11 @@ impl ClusterUi {
 
         match &self.remote_active {
             Some(active) => match self.remote_session(active) {
-                Some((_, session)) => (
-                    "Session".into(),
+                Some((node, session)) => (
+                    self.attention_label().map_or_else(
+                        || "Session".into(),
+                        |label| format!("{label} · {} / {}", node.name, session.name),
+                    ),
                     session
                         .screen
                         .as_ref()
@@ -2405,6 +2410,15 @@ impl ClusterUi {
         ))
     }
 
+    fn attention_label(&self) -> Option<&'static str> {
+        let target = self.current_session_target()?;
+        let (peer, name, instance) = self.active_input_target()?;
+        if peer != target.peer || name != target.name || instance != target.instance {
+            return None;
+        }
+        self.attention.label(&target)
+    }
+
     fn local_pane_header(&self, now: Duration) -> String {
         self.ended.as_ref().map_or_else(
             || {
@@ -2412,7 +2426,9 @@ impl ClusterUi {
                     || format!("{} · no sessions", self.node),
                     |session| {
                         format!(
-                            "{} / {} · {} · snapshot {}s ago",
+                            "{}{} / {} · {} · snapshot {}s ago",
+                            self.attention_label()
+                                .map_or_else(String::new, |label| format!("{label} · ")),
                             self.node,
                             session.name,
                             if !self.sessions.is_current() {
@@ -5351,7 +5367,7 @@ fn open_conversation(
         return false;
     }
     let Some(target) = ui
-        .conversation_target()
+        .current_session_target()
         .filter(|target| conversations.supports(target))
     else {
         if explicit {
@@ -5889,7 +5905,7 @@ impl ClusterChat {
             if showing_chat
                 && key.kind == KeyEventKind::Press
                 && ui.keymap.resolve("cluster.tree", *key) == Some("cluster.select")
-                && ui.conversation_target().is_some()
+                && ui.current_session_target().is_some()
             {
                 self.conversations.deactivate();
                 *previous = None;
@@ -6050,6 +6066,12 @@ fn run_loop(
             sync_local_view(&mut ui, endpoint, &mut local_views, now);
         }
         ui.remote_synced(remote_source);
+        if let Some(target) = ui.current_session_target() {
+            let endpoint = endpoint.clone();
+            ui.attention.poll(&target.peer, move |request| {
+                endpoint.request(request, attention::REQUEST_TIMEOUT)
+            });
+        }
         ui.update_node_status(endpoint);
         sync_remote_views(&mut ui, &mut remote_views, clock.now());
         if let Some(port) = remote_calls.as_mut() {

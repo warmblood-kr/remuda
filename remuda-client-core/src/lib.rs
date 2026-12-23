@@ -1,5 +1,6 @@
 //! Shared interpretation and state for Remuda workspace clients.
 
+pub mod attention;
 pub mod catalog;
 pub mod document;
 pub mod drive_chunk;

@@ -1,5 +1,6 @@
 //! Compose a single terminal workspace from the SSH session and cluster views.
 
+mod attention;
 pub mod cluster;
 mod conversation;
 pub(crate) mod documents;

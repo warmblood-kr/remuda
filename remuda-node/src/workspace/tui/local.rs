@@ -30,7 +30,7 @@ use crate::terminal::input::{
 use crate::terminal::output::{render_styled_row, visible_width};
 use crate::workspace::{
     inbox::{Inbox, NativeInbox},
-    tui::{conversation, documents as tui_documents},
+    tui::{attention, conversation, documents as tui_documents},
 };
 use remuda_core::protocol::{Request, Response};
 #[cfg(test)]
@@ -202,6 +202,8 @@ pub struct Ui {
     preview_rows: u16,
     /// Set while the shown node has not answered lately; its screen may be old.
     node_stale: Option<Duration>,
+    attention: attention::Attention,
+    attention_peer: Option<String>,
     /// Line composer (`m`): keys edit a local draft, never the pty, and Enter
     /// sends one InputLine batch written under the session input lock, so
     /// injected text (a Butler notice) cannot land inside a half-typed line.
@@ -284,6 +286,8 @@ impl Ui {
             node_stale: None,
             composer: Default::default(),
             compose_target: None,
+            attention: attention::Attention::default(),
+            attention_peer: None,
             permissions: None,
             permissions_loading: false,
             permissions_error: None,
@@ -339,7 +343,7 @@ impl Ui {
         self.composer
             .set_history_target(&format!("{name}\0{instance_id}"));
         self.compose_target = Some((name, instance_id));
-        if let Some(target) = self.conversation_target() {
+        if let Some(target) = self.current_session_target() {
             self.modes.remember(&target, false);
         }
         self.notice = None;
@@ -1371,7 +1375,7 @@ impl Ui {
             return Action::Nothing;
         }
         let name = session.name.clone();
-        if let Some(target) = self.conversation_target() {
+        if let Some(target) = self.current_session_target() {
             self.modes.remember(&target, false);
         }
         self.notice = None;
@@ -3040,6 +3044,10 @@ fn footer(ui: &Ui, server: &str, cut: bool, preview_w: u16, cols: u16) -> String
     } else {
         status
     };
+    let status = match ui.attention_label() {
+        Some(label) => format!("{label} · {status}"),
+        None => status,
+    };
     let status = match &ui.keymap.diagnostic {
         Some(diagnostic) => {
             let diagnostic: String = diagnostic
@@ -3230,7 +3238,7 @@ impl Ui {
         use crate::workspace::presentation_policy::{SessionOpen, SessionOpenIntent};
 
         if self.inbox_available {
-            if let Some(selection) = self.conversation_target() {
+            if let Some(selection) = self.current_session_target() {
                 if self.session_open_policy.reopen(
                     SessionOpen { compact: false },
                     self.modes.previous(&selection),
@@ -3243,7 +3251,16 @@ impl Ui {
         self.focus_session()
     }
 
-    fn conversation_target(&self) -> Option<Selection> {
+    fn attention_label(&self) -> Option<&'static str> {
+        if self.mode != Mode::Browse || self.visual || self.daemon_gone.is_some() {
+            return None;
+        }
+        let mut target = self.current_session_target()?;
+        target.peer.clone_from(&self.attention_peer);
+        self.attention.label(&target)
+    }
+
+    fn current_session_target(&self) -> Option<Selection> {
         self.selected().and_then(|session| {
             let instance = session.instance_id.as_deref()?;
             matches!(
@@ -3259,7 +3276,7 @@ impl Ui {
     }
 
     fn conversation_action(&mut self) -> Action {
-        if let Some(target) = self.conversation_target() {
+        if let Some(target) = self.current_session_target() {
             Action::Conversation(target)
         } else {
             self.notice = Some("Select an available session to open its conversation".into());
@@ -3722,6 +3739,36 @@ enum NodeEndpoint<'a> {
 }
 
 impl NodeEndpoint<'_> {
+    fn attention_peer(self, remote: &Option<String>) -> Option<String> {
+        match self {
+            Self::Daemon(_) => remote.clone(),
+            Self::Ssh(_) => None,
+        }
+    }
+
+    fn poll_attention(self, ui: &mut Ui) {
+        if ui.current_session_target().is_none() {
+            return;
+        }
+        match self {
+            Self::Daemon(path) => {
+                let path = path.to_path_buf();
+                ui.attention.poll(&ui.attention_peer, move |request| {
+                    crate::connection::local::request_with_timeout(
+                        &path,
+                        request,
+                        attention::REQUEST_TIMEOUT,
+                    )
+                });
+            }
+            Self::Ssh(workspace) => {
+                let workspace = workspace.clone();
+                ui.attention
+                    .poll(&None, move |request| workspace.request(request));
+            }
+        }
+    }
+
     fn inbox(self, local_port: bool) -> Option<Arc<dyn Inbox>> {
         match self {
             Self::Daemon(path) if local_port => Some(Arc::new(NativeInbox::new(path))),
@@ -3790,7 +3837,7 @@ fn refresh_conversation<P: SessionPort + ?Sized>(
     ui.node_stale = path.staleness().filter(|age| *age > STALE_AFTER);
     if !cadence.take(Instant::now(), TICK, false) || observe_node_catalog(path, ui).is_ok() {
         reconcile_list_selection(path, ui, held, Some(&target.name), Some(&target.instance));
-        if ui.conversation_target().as_ref() == Some(&target) && chat.supports(&target) {
+        if ui.current_session_target().as_ref() == Some(&target) && chat.supports(&target) {
             let (cols, rows) = crossterm::terminal::size().unwrap_or((80, 24));
             if let Some(frame) = review.local_frame(chat, cols, rows) {
                 if frame != *painted {
@@ -3887,6 +3934,7 @@ fn run_node_port<P: SessionPort + ?Sized>(
     ui.cluster_browser = browser.unwrap_or_default();
     ui.node_header = browser.is_some();
     let remote = port.remote_node();
+    ui.attention_peer = endpoint.attention_peer(&remote);
     ui.node_header_label = remote
         .as_ref()
         .map_or(ui.node_header_label, |_| "Remote node");
@@ -3943,6 +3991,7 @@ fn run_node_port<P: SessionPort + ?Sized>(
             force_refresh = false;
             let status_visible = ui.node_status_visible();
             endpoint.update_status(&mut ui.node_status, status_visible, remote.as_deref());
+            endpoint.poll_attention(&mut ui);
             let document_size = documents
                 .as_mut()
                 .and_then(|documents| documents.paint(&mut painted))
@@ -5107,7 +5156,7 @@ mod composer_tests {
             );
         }
         let mut returning = configured();
-        let target = returning.conversation_target().unwrap();
+        let target = returning.current_session_target().unwrap();
         returning.modes.remember(&target, true);
         std::fs::write(
             path,
