@@ -8,7 +8,9 @@ use remuda_core::{protocol::Response, workspace::inbox::InboxOp};
 use serde::{Deserialize, Serialize};
 use std::io;
 
+mod topics;
 mod workspace;
+pub use topics::{topics, Topic};
 pub use workspace::{Coverage, WorkspaceHistory, WorkspaceReplyEvents};
 
 pub use remuda_core::workspace::catalog::Selection;
@@ -179,7 +181,7 @@ pub enum Request {
     Group(InboxOp),
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Default, Deserialize, Serialize)]
 pub struct Page {
     pub messages: Vec<Message>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

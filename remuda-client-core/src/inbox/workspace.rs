@@ -44,22 +44,25 @@ struct WorkspaceTopic {
 
 impl WorkspaceHistory {
     pub fn load(inbox: &dyn Inbox, request: &WorkspaceInboxOp) -> io::Result<Self> {
-        let response = workspace_response(inbox, request)?;
-        match response {
-            Response::Value(value) => {
-                let page: Self = serde_json::from_str(&value).map_err(io::Error::other)?;
-                if page
-                    .coverage
-                    .values()
-                    .any(|status| *status == Coverage::Legacy)
-                {
-                    return Err(io::Error::new(
-                        io::ErrorKind::Unsupported,
-                        "An authorized mailbox requires a direct Inbox history read",
-                    ));
-                }
-                Ok(page)
-            }
+        let page = Self::load_partial(inbox, request)?;
+        if page
+            .coverage
+            .values()
+            .any(|status| *status == Coverage::Legacy)
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "An authorized mailbox requires a direct Inbox history read",
+            ));
+        }
+        Ok(page)
+    }
+
+    /// Preserve healthy results and typed per-source coverage for callers that
+    /// do not perform a direct Inbox history fallback.
+    pub fn load_partial(inbox: &dyn Inbox, request: &WorkspaceInboxOp) -> io::Result<Self> {
+        match workspace_response(inbox, request)? {
+            Response::Value(value) => serde_json::from_str(&value).map_err(io::Error::other),
             Response::Error(reason) => Err(io::Error::other(reason)),
             Response::RateLimited => {
                 Err(io::Error::new(io::ErrorKind::WouldBlock, "Inbox is busy"))
