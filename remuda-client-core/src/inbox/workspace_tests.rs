@@ -1,0 +1,64 @@
+use super::*;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+struct Connection {
+    legacy: AtomicUsize,
+    respond: fn(&WorkspaceInboxOp) -> io::Result<Response>,
+}
+
+impl Inbox for Connection {
+    fn supports(&self, _: &Selection) -> bool {
+        true
+    }
+
+    fn request(&self, _: InboxOp) -> io::Result<Response> {
+        panic!("workspace request used an implicit mailbox")
+    }
+
+    fn request_at(&self, source: &str, op: InboxOp, id: Option<&str>) -> io::Result<Response> {
+        assert_eq!(source, "origin");
+        assert!(matches!(op, InboxOp::ReplyAll { .. }));
+        assert_eq!(id, Some("stable"));
+        self.legacy.fetch_add(1, Ordering::Relaxed);
+        Ok(Response::Value(r#"{"message_id":"legacy"}"#.into()))
+    }
+
+    fn workspace_inbox(&self, op: &WorkspaceInboxOp) -> io::Result<Response> {
+        (self.respond)(op)
+    }
+}
+
+#[test]
+fn reply_all_does_not_fall_back_if_a_write_may_have_committed() {
+    let request = Request::Group(InboxOp::ReplyAll {
+        message_id: "anchor".into(),
+        text: "reply".into(),
+    })
+    .scoped_with_request_id(InboxSource::local("origin".into()), None, "stable".into())
+    .unwrap_or_else(|error| panic!("{}", error.message));
+    let connection = Connection {
+        legacy: AtomicUsize::new(0),
+        respond: |op| {
+            assert!(
+                matches!(op, WorkspaceInboxOp::ReplyAll { request_id, source, .. }
+                if request_id == "stable" && source == "origin")
+            );
+            Err(io::ErrorKind::TimedOut.into())
+        },
+    };
+    assert!(request.execute(&connection).err().unwrap().uncertain);
+    assert_eq!(connection.legacy.load(Ordering::Relaxed), 0);
+    let connection = Connection {
+        respond: |_| {
+            Ok(Response::Error(concat!(
+            "the daemon is not this build. This command is v1; the daemon: ",
+            "it could not read the request: unknown variant `LocalWorkspaceInboxV1`, expected one of ...",
+        ).into()))
+        },
+        ..connection
+    };
+    assert!(
+        matches!(request.execute(&connection), Ok(Reply::Sent { message_id, .. }) if message_id == "legacy")
+    );
+    assert_eq!(connection.legacy.load(Ordering::Relaxed), 1);
+}
