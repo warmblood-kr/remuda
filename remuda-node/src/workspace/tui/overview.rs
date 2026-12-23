@@ -1,8 +1,12 @@
 //! Chat over the connected daemon's shared Inbox History.
 
+mod direct_reply;
+
 use super::conversation::{plain_lines, plain_row};
 use crate::cluster::membership::addressing::node_label;
+use crate::terminal::keybindings::Snapshot;
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind};
+use direct_reply::{DirectReply, Parent};
 use remuda_client_core::inbox::{
     topics, Coverage, Failure, HistoryCursor, HistoryDirection, Inbox, InboxSource, Message, Page,
     Reply, Request, WorkspaceHistory, WorkspaceInboxOp,
@@ -23,6 +27,7 @@ pub(super) struct Overview {
     job: Option<Job>,
     thread: Option<Thread>,
     thread_job: Option<ThreadJob>,
+    direct_reply: Option<DirectReply>,
 }
 
 struct Job {
@@ -84,6 +89,7 @@ impl Overview {
             job: None,
             thread: None,
             thread_job: None,
+            direct_reply: None,
         }
     }
 
@@ -119,13 +125,58 @@ impl Overview {
         true
     }
 
-    fn event(&mut self, event: &Event) {
+    fn reply_event(&mut self, event: &Event, keymap: &Snapshot) -> bool {
+        let (Some(thread), Some(inbox)) = (&self.thread, &self.inbox) else {
+            return false;
+        };
+        if let Some(reply) = self
+            .direct_reply
+            .as_mut()
+            .filter(|reply| reply.applies(&thread.target))
+        {
+            if reply.cancel_on(event) {
+                self.direct_reply = None;
+                return true;
+            }
+            if reply.event(event, inbox, keymap) {
+                return true;
+            }
+        }
+        if matches!(event, Event::Key(key) if key.kind == KeyEventKind::Press
+            && key.modifiers.is_empty() && key.code == KeyCode::Char('r'))
+            && inbox.supports_direct_reply()
+            && self.thread_job.is_none()
+            && !self
+                .direct_reply
+                .as_ref()
+                .is_some_and(DirectReply::holds_submission)
+        {
+            if let Some(parent) = thread.reply_parent() {
+                self.direct_reply = Some(DirectReply::prepare(parent, inbox));
+                return true;
+            }
+        }
+        false
+    }
+
+    fn event(&mut self, event: &Event, keymap: &Snapshot) {
+        if self.reply_event(event, keymap) {
+            return;
+        }
         let Event::Key(key) = event else { return };
         let Some(view) = &mut self.view else { return };
         if key.kind != KeyEventKind::Press || !key.modifiers.is_empty() {
             return;
         }
         if let Some(thread) = &mut self.thread {
+            if matches!(key.code, KeyCode::Esc | KeyCode::F(8))
+                && self
+                    .direct_reply
+                    .as_ref()
+                    .is_some_and(|reply| !reply.holds_submission())
+            {
+                self.direct_reply = None;
+            }
             match key.code {
                 KeyCode::Esc => self.thread = None,
                 KeyCode::F(8) => {
@@ -181,9 +232,14 @@ impl Overview {
         }
     }
 
-    pub(super) fn handle(&mut self, event: &Event, can_open: impl FnOnce() -> bool) -> bool {
+    pub(super) fn handle(
+        &mut self,
+        event: &Event,
+        keymap: &Snapshot,
+        can_open: impl FnOnce() -> bool,
+    ) -> bool {
         if self.active() {
-            self.event(event);
+            self.event(event, keymap);
         } else if matches!(event, Event::Key(key) if shortcut(*key)) && can_open() {
             self.open();
         } else {
@@ -212,6 +268,9 @@ impl Overview {
     }
 
     fn poll(&mut self) {
+        if let Some(reply) = &mut self.direct_reply {
+            reply.poll();
+        }
         self.poll_thread();
         if let Some(job) = &self.job {
             let result = match job.answer.try_recv() {
@@ -281,7 +340,26 @@ impl Overview {
     pub(super) fn frame(&mut self, cols: u16, rows: u16) -> Option<String> {
         self.poll();
         if let Some(thread) = &mut self.thread {
-            return Some(thread.frame(cols.into(), rows.into(), self.thread_job.is_some()));
+            let reply = self
+                .direct_reply
+                .as_ref()
+                .filter(|reply| reply.applies(&thread.target));
+            let mut extra = reply.map_or_else(Vec::new, |reply| reply.lines(cols.into()));
+            if reply.is_none()
+                && self
+                    .inbox
+                    .as_ref()
+                    .is_some_and(|inbox| inbox.supports_direct_reply())
+                && self.thread_job.is_none()
+                && !self
+                    .direct_reply
+                    .as_ref()
+                    .is_some_and(DirectReply::holds_submission)
+                && thread.reply_parent().is_some()
+            {
+                extra.push("r reply".into());
+            }
+            return Some(thread.frame(cols.into(), rows.into(), self.thread_job.is_some(), extra));
         }
         let view = self.view.as_mut()?;
         Some(view.frame(cols, rows, self.job.is_some()))
@@ -329,6 +407,14 @@ impl Thread {
         }
     }
 
+    fn reply_parent(&self) -> Option<Parent> {
+        let page = self.result.as_ref()?.as_ref().ok()?;
+        page.messages
+            .iter()
+            .rev()
+            .find_map(|message| Parent::new(&self.target, message))
+    }
+
     fn before_seq(&self) -> Option<u64> {
         self.result
             .as_ref()?
@@ -366,7 +452,7 @@ impl Thread {
         self.older_error = None;
     }
 
-    fn frame(&mut self, width: usize, height: usize, loading: bool) -> String {
+    fn frame(&mut self, width: usize, height: usize, loading: bool, extra: Vec<String>) -> String {
         let title = format!(
             "Thread · {}",
             source_label(self.target.source.destination())
@@ -391,7 +477,7 @@ impl Thread {
                 .collect(),
         };
         self.prepended = 0;
-        let room = height.saturating_sub(2);
+        let room = height.saturating_sub(2 + extra.len());
         self.offset = self.offset.min(content.len().saturating_sub(room));
         let mut lines = vec![plain_row(&title, width)];
         lines.extend(content.into_iter().skip(self.offset).take(room));
@@ -404,6 +490,7 @@ impl Thread {
             (Some(_), false, None) => format!("{control} · PgUp older"),
             _ => control.to_owned(),
         };
+        lines.extend(extra.iter().map(|line| plain_row(line, width)));
         lines.push(plain_row(&footer, width));
         lines.truncate(height);
         format!("\x1b[?25l{}", lines.join("\r\n"))
@@ -717,7 +804,10 @@ mod tests {
             before_seq: Some(20),
         });
 
-        overview.event(&Event::Key(KeyEvent::from(KeyCode::Esc)));
+        overview.event(
+            &Event::Key(KeyEvent::from(KeyCode::Esc)),
+            &Snapshot::default(),
+        );
         sender.send(Ok(Page::default())).unwrap();
         overview.poll_thread();
 

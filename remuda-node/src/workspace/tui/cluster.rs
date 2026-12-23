@@ -6218,7 +6218,7 @@ fn run_loop(
             }),
         )? {
             let event = crossterm::event::read()?;
-            if overview.handle(&event, || {
+            if overview.handle(&event, &ui.keymap, || {
                 !showing_chat && file_preview.is_none() && ui.overview_available()
             }) {
                 continue;

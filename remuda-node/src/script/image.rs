@@ -966,6 +966,20 @@ impl Image {
             return Err("operator inbox access denied".into());
         }
         script::inbox::validate_paired_id(&operation, request_id)?;
+        let origin = if let InboxOp::DirectReply { target, .. } = &operation {
+            let origin = crate::cluster::membership::nodes::load()
+                .map_err(|error| error.to_string())?
+                .map_or_else(
+                    || remuda_core::workspace::cluster_inbox::STANDALONE_INBOX.to_owned(),
+                    |(identity, _)| identity.node_fp,
+                );
+            if target.source != origin {
+                return Err("operator inbox access denied".into());
+            }
+            Some(origin)
+        } else {
+            None
+        };
         let caller = CallerContext {
             kind: CallerKind::PairedInbox,
             ..CallerContext::default()
@@ -975,6 +989,7 @@ impl Image {
             caller,
             Some(ScopedInbox::Paired {
                 mailbox,
+                origin,
                 request_id: request_id.map(str::to_owned),
             }),
         )
