@@ -112,7 +112,7 @@ fn unsupported(reason: &str) -> bool {
         first,
         "Butler workspace Inbox v1 is unavailable"
             | "runtime error: Butler workspace Inbox v1 is unavailable"
-    ) || first.starts_with("could not read the request: unknown variant `LocalWorkspaceInboxV1`")
+    ) || first.contains("could not read the request: unknown variant `LocalWorkspaceInboxV1`")
 }
 
 pub(super) fn reply_all(

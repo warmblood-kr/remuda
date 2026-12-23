@@ -49,7 +49,12 @@ fn reply_all_does_not_fall_back_if_a_write_may_have_committed() {
     assert!(request.execute(&connection).err().unwrap().uncertain);
     assert_eq!(connection.legacy.load(Ordering::Relaxed), 0);
     let connection = Connection {
-        respond: |_| Err(io::ErrorKind::Unsupported.into()),
+        respond: |_| {
+            Ok(Response::Error(concat!(
+            "the daemon is not this build. This command is v1; the daemon: ",
+            "it could not read the request: unknown variant `LocalWorkspaceInboxV1`, expected one of ...",
+        ).into()))
+        },
         ..connection
     };
     assert!(
