@@ -2,7 +2,7 @@
 
 use mlua::{Function, Lua, Table, Value};
 use remuda_core::workspace::{
-    inbox::{GroupRecipient, InboxOp, RecipientRole},
+    inbox::{DirectReplyAction, GroupRecipient, InboxOp, RecipientRole},
     schedule::ScheduleOp,
 };
 
@@ -71,6 +71,20 @@ fn valid_group_recipients(recipients: &[GroupRecipient]) -> bool {
 pub(super) fn validate(operation: &InboxOp) -> Result<(), String> {
     let valid = match operation {
         InboxOp::ScheduledMail { operation } => return operation.validate(),
+        InboxOp::DirectReply { target, action } => {
+            valid_identity(&target.source)
+                && valid_identity(&target.operator_id)
+                && valid_identity(&target.thread_id)
+                && valid_identity(&target.message_id)
+                && valid_identity(&target.recipient_id)
+                && valid_target(&target.session, &target.instance_id, None)
+                && match action {
+                    DirectReplyAction::Prepare => true,
+                    DirectReplyAction::Submit { text } | DirectReplyAction::Confirm { text } => {
+                        valid_body(text)
+                    }
+                }
+        }
         InboxOp::SessionInbox {
             session,
             instance_id,
@@ -222,6 +236,13 @@ pub(super) fn validate_paired_id(operation: &InboxOp, id: Option<&str>) -> Resul
             return Err("schedule request ID does not match creation ID".into());
         }
     }
+    if let InboxOp::DirectReply { action, .. } = operation {
+        if id.is_none() != matches!(action, DirectReplyAction::Prepare)
+            || id.is_some_and(|id| id.starts_with("butler_mcp_"))
+        {
+            return Err("invalid direct reply request ID".into());
+        }
+    }
     match id {
         Some(value)
             if value.is_empty()
@@ -240,6 +261,7 @@ pub(super) fn validate_paired_id(operation: &InboxOp, id: Option<&str>) -> Resul
 pub(super) enum ScopedInbox {
     Paired {
         mailbox: String,
+        origin: Option<String>,
         request_id: Option<String>,
     },
     ButlerTunnel {
@@ -333,6 +355,7 @@ pub(super) fn run(
                 ScopedInbox::Paired {
                     mailbox,
                     request_id,
+                    ..
                 }
                 | ScopedInbox::ButlerTunnel {
                     mailbox,
@@ -341,7 +364,15 @@ pub(super) fn run(
             ),
         ) => {
             request.set("request_id", request_id.as_deref())?;
-            hook.call((request, mailbox.as_str()))?
+            if let Some(ScopedInbox::Paired {
+                origin: Some(origin),
+                ..
+            }) = scope
+            {
+                hook.call((request, mailbox.as_str(), origin.as_str()))?
+            } else {
+                hook.call((request, mailbox.as_str()))?
+            }
         }
         (_, None) => hook.call(request)?,
     };
@@ -393,6 +424,7 @@ mod tests {
             .unwrap();
         let paired = ScopedInbox::Paired {
             mailbox: "mailbox".into(),
+            origin: None,
             request_id: Some("request".into()),
         };
         for paired in [None, Some(&paired)] {

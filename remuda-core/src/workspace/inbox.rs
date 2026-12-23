@@ -82,6 +82,11 @@ pub enum InboxOp {
         message_id: String,
         text: String,
     },
+    /// A guarded use of the existing operator Reply from an exact F8 source.
+    DirectReply {
+        target: DirectReplyTarget,
+        action: DirectReplyAction,
+    },
     SendMany {
         recipients: Vec<GroupRecipient>,
         text: String,
@@ -130,6 +135,26 @@ pub enum InboxOp {
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct DirectReplyTarget {
+    pub source: String,
+    pub operator_id: String,
+    pub thread_id: String,
+    pub message_id: String,
+    pub recipient_id: String,
+    pub session: String,
+    pub instance_id: String,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "mode", rename_all = "snake_case", deny_unknown_fields)]
+pub enum DirectReplyAction {
+    Prepare,
+    Submit { text: String },
+    Confirm { text: String },
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct GroupRecipient {
     pub session: String,
     pub instance_id: String,
@@ -173,6 +198,7 @@ impl InboxOp {
             | Self::Open { .. }
             | Self::ReplyEvents { .. }
             | Self::ThreadRoster { .. } => false,
+            Self::DirectReply { action, .. } => matches!(action, DirectReplyAction::Submit { .. }),
             Self::ScheduledMail { operation } => operation.is_write(),
             _ => true,
         }
@@ -191,6 +217,7 @@ impl std::fmt::Debug for InboxOp {
             Self::Open { .. } => "InboxOp::Open",
             Self::ReplyEvents { .. } => "InboxOp::ReplyEvents",
             Self::Reply { .. } => "InboxOp::Reply",
+            Self::DirectReply { .. } => "InboxOp::DirectReply",
             Self::SendMany { .. } => "InboxOp::SendMany",
             Self::ReplyAll { .. } => "InboxOp::ReplyAll",
             Self::ReplyMany { .. } => "InboxOp::ReplyMany",
