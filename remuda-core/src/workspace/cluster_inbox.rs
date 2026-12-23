@@ -34,6 +34,21 @@ pub struct ReplyCursor {
     pub watched: Vec<String>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct SessionHistoryScope {
+    pub session: String,
+    pub instance_id: String,
+    pub sources: BTreeMap<String, SessionHistorySource>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct SessionHistorySource {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub node: Option<String>,
+}
+
 #[derive(Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum WorkspaceInboxOp {
@@ -42,6 +57,14 @@ pub enum WorkspaceInboxOp {
         #[serde(default)]
         cursors: BTreeMap<String, HistoryCursor>,
         /// Resume deferred sources. The caller can only narrow its authorized set.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        only_sources: Option<Vec<String>>,
+    },
+    SessionHistory {
+        target: SessionHistoryScope,
+        direction: HistoryDirection,
+        #[serde(default)]
+        cursors: BTreeMap<String, HistoryCursor>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         only_sources: Option<Vec<String>>,
     },
@@ -71,7 +94,7 @@ impl WorkspaceInboxOp {
         match self {
             Self::ReplyAll { .. } => true,
             Self::Scoped { operation, .. } => operation.is_write(),
-            Self::History { .. } | Self::ReplyEvents { .. } => false,
+            Self::History { .. } | Self::SessionHistory { .. } | Self::ReplyEvents { .. } => false,
         }
     }
 
@@ -101,6 +124,7 @@ impl std::fmt::Debug for WorkspaceInboxOp {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter.write_str(match self {
             Self::History { .. } => "WorkspaceInboxOp::History",
+            Self::SessionHistory { .. } => "WorkspaceInboxOp::SessionHistory",
             Self::ReplyEvents { .. } => "WorkspaceInboxOp::ReplyEvents",
             Self::Scoped { .. } => "WorkspaceInboxOp::Scoped",
             Self::ReplyAll { .. } => "WorkspaceInboxOp::ReplyAll",

@@ -5458,7 +5458,7 @@ fn exercise_group_butler_thread(topic_peer: Option<GroupTopicPeer>) {
             GroupRecipient {
                 node: Some(first_id.clone()),
                 session: "butler".into(),
-                instance_id: first_instance,
+                instance_id: first_instance.clone(),
                 role: RecipientRole::To,
             },
             GroupRecipient {
@@ -5552,7 +5552,15 @@ fn exercise_group_butler_thread(topic_peer: Option<GroupTopicPeer>) {
     // Snapshot the same authorization and mailbox through the old and new
     // transports before opening the thread changes read state.
     if topic_peer.is_none() {
-        verify_workspace_inbox(&native, &paired, &home_id, root, &first, &second);
+        verify_workspace_inbox(
+            &native,
+            &paired,
+            &home_id,
+            root,
+            &first,
+            &second,
+            &first_instance,
+        );
     }
     let history = InboxOp::History {
         session: None,
@@ -5609,8 +5617,11 @@ fn verify_workspace_inbox(
     root: &str,
     first: &Node,
     second: &Node,
+    first_instance: &str,
 ) {
-    use remuda::workspace::inbox::{HistoryDirection, WorkspaceInboxOp};
+    use remuda::workspace::inbox::{
+        HistoryDirection, SessionHistoryScope, SessionHistorySource, WorkspaceInboxOp,
+    };
     use remuda_core::workspace::inbox::InboxOp;
 
     let legacy = group_inbox_value(native.request_at(
@@ -5645,6 +5656,51 @@ fn verify_workspace_inbox(
                 .any(|row| row["source"] == home && row["message"] == *message));
         }
     }
+    let first_id = first.fingerprint();
+    let selected = WorkspaceInboxOp::SessionHistory {
+        target: SessionHistoryScope {
+            session: "butler".into(),
+            instance_id: first_instance.into(),
+            sources: [
+                (
+                    home.into(),
+                    SessionHistorySource {
+                        node: Some(first_id.clone()),
+                    },
+                ),
+                (first_id.clone(), SessionHistorySource { node: None }),
+            ]
+            .into_iter()
+            .collect(),
+        },
+        direction: HistoryDirection::Recent,
+        cursors: Default::default(),
+        only_sources: None,
+    };
+    let scoped_old = group_inbox_value(native.request_at(
+        home,
+        InboxOp::History {
+            session: Some("butler".into()),
+            instance_id: Some(first_instance.into()),
+            node: Some(first_id),
+            thread_id: None,
+            before_seq: None,
+            after_seq: None,
+        },
+        None,
+    ));
+    let scoped_new = group_inbox_value(paired.workspace_inbox(&selected));
+    assert_eq!(scoped_new["coverage"].as_object().unwrap().len(), 2);
+    let old_rows = scoped_old["messages"].as_array().unwrap();
+    let new_rows: Vec<_> = scoped_new["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|row| row["source"] == home)
+        .map(|row| &row["message"])
+        .collect();
+    assert_eq!(new_rows.len(), old_rows.len());
+    assert!(old_rows.iter().all(|row| new_rows.contains(&row)));
     let reply = |source| WorkspaceInboxOp::ReplyAll {
         source,
         message_id: root.into(),
