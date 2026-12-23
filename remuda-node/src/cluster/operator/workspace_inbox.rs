@@ -247,7 +247,18 @@ fn encode_outcome(result: io::Result<Response>, write: bool, remaining: &mut usi
             }
         }
         Ok(Response::Error(reason)) if write && reason == DENIED => json!({"status":"uncertain"}),
-        Ok(Response::Error(reason)) => json!({"status":"rejected", "reason":reason}),
+        Ok(Response::Error(reason)) if write => json!({"status":"rejected", "reason":reason}),
+        Ok(Response::Error(message)) => {
+            let failure = remuda_client_core::inbox::Failure {
+                message,
+                uncertain: false,
+            };
+            if failure.history_unsupported() {
+                json!({"status":"legacy"})
+            } else {
+                json!({"status":"rejected"})
+            }
+        }
         _ if write => json!({"status":"uncertain"}),
         Ok(Response::Value(_)) => json!({"status":"deferred"}),
         Err(error) if error.kind() == io::ErrorKind::PermissionDenied => json!({"status":"denied"}),
