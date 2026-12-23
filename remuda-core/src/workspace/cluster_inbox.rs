@@ -25,6 +25,15 @@ pub struct HistoryCursor {
     pub newest_seq: Option<u64>,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReplyCursor {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub after_seq: Option<u64>,
+    #[serde(default)]
+    pub watched: Vec<String>,
+}
+
 #[derive(Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum WorkspaceInboxOp {
@@ -33,6 +42,12 @@ pub enum WorkspaceInboxOp {
         #[serde(default)]
         cursors: BTreeMap<String, HistoryCursor>,
         /// Resume deferred sources. The caller can only narrow its authorized set.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        only_sources: Option<Vec<String>>,
+    },
+    ReplyEvents {
+        #[serde(default)]
+        cursors: BTreeMap<String, ReplyCursor>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         only_sources: Option<Vec<String>>,
     },
@@ -56,7 +71,7 @@ impl WorkspaceInboxOp {
         match self {
             Self::ReplyAll { .. } => true,
             Self::Scoped { operation, .. } => operation.is_write(),
-            Self::History { .. } => false,
+            Self::History { .. } | Self::ReplyEvents { .. } => false,
         }
     }
 
@@ -86,6 +101,7 @@ impl std::fmt::Debug for WorkspaceInboxOp {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter.write_str(match self {
             Self::History { .. } => "WorkspaceInboxOp::History",
+            Self::ReplyEvents { .. } => "WorkspaceInboxOp::ReplyEvents",
             Self::Scoped { .. } => "WorkspaceInboxOp::Scoped",
             Self::ReplyAll { .. } => "WorkspaceInboxOp::ReplyAll",
         })
