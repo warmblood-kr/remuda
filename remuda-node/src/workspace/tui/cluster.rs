@@ -22,11 +22,10 @@ use remuda_core::clock::Clock;
 use remuda_core::protocol::{Request, Response, INVALID_REMOTE_REQUEST};
 use remuda_core::session::agent::StyledCell;
 use remuda_core::session::identity::{
-    observe_summary_selection, reconcile_selection, remote_leader_is_current, SelectedSession,
-    SnapshotFreshness,
+    observe_summary_selection, reconcile_selection, SelectedSession, SnapshotFreshness,
 };
 use remuda_core::session::registry::{RemoteTeamLeader, SessionSummary};
-use remuda_core::workspace::catalog::{CatalogSnapshot, Selection};
+use remuda_core::workspace::catalog::{remote_leader_source, CatalogSnapshot, Selection};
 use remuda_core::workspace::refresh::{RefreshCadence, RefreshLane, RefreshTicket};
 use remuda_core::workspace::session_view::{SessionView, ViewEntry};
 use sender::InputSender;
@@ -2121,29 +2120,27 @@ impl ClusterUi {
     }
 
     fn remote_leader_detail(&self, member_node: &str, claim: &RemoteTeamLeader) -> Option<String> {
-        let target = claim.node_fingerprint.as_str();
-        let mut peers = self
+        let primary = self.local_fingerprint.as_deref().map(|node| (node, None));
+        let peers = self
             .remote_snapshot
             .nodes
             .iter()
-            .filter(|node| node.registry_key == target);
-        let is_primary = self.local_fingerprint.as_deref() == Some(target);
-        let (label, peer) = match (is_primary, peers.next()) {
-            (true, None) => (self.node.as_str(), None),
-            (false, Some(peer)) if peers.next().is_none() => (peer.name.as_str(), Some(peer)),
-            _ => return None,
-        };
-        remote_leader_is_current(claim, member_node, target, |name, instance| match peer {
-            Some(peer) => peer.session_state(name, instance),
-            None => self.local_session_state(name, instance),
-        })
-        .then(|| {
-            format!(
-                "Led by {} / {}",
-                crate::terminal::text::strip_terminal_controls(label),
-                crate::terminal::text::strip_terminal_controls(&claim.leader.name)
-            )
-        })
+            .map(|peer| (peer.registry_key.as_str(), Some(peer)));
+        let leader_node = remote_leader_source(
+            claim,
+            member_node,
+            primary.into_iter().chain(peers),
+            |peer, name, instance| match peer {
+                Some(peer) => peer.session_state(name, instance),
+                None => self.local_session_state(name, instance),
+            },
+        )?;
+        let label = leader_node.map_or(self.node.as_str(), |peer| peer.name.as_str());
+        Some(format!(
+            "Led by {} / {}",
+            crate::terminal::text::strip_terminal_controls(label),
+            crate::terminal::text::strip_terminal_controls(&claim.leader.name)
+        ))
     }
 
     fn local_leader_detail(&self, row: &SessionSummary) -> Option<String> {
