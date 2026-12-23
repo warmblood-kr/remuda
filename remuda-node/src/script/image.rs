@@ -230,6 +230,7 @@ struct Job {
 }
 
 enum InboxRequest {
+    Workspace(script::workspace_inbox::Step),
     Operator {
         operation: InboxOp,
         scope: Option<ScopedInbox>,
@@ -1030,6 +1031,15 @@ impl Image {
         self.submit_inbox(InboxRequest::Peer { envelope, source }, caller)
     }
 
+    pub(crate) fn workspace_inbox_step(
+        &self,
+        step: script::workspace_inbox::Step,
+    ) -> Result<String, String> {
+        // Composition itself has no local-operator capability. Only the
+        // dispatch adapter holds the authenticated context for each call.
+        self.submit_inbox(InboxRequest::Workspace(step), CallerContext::default())
+    }
+
     fn submit_inbox(&self, request: InboxRequest, caller: CallerContext) -> Result<String, String> {
         #[cfg(unix)]
         let admission = self.admit_request()?;
@@ -1213,6 +1223,7 @@ fn process_job(
             } => {
                 *caller.borrow_mut() = request_caller.clone();
                 let result = budget.run(lua, || match request {
+                    InboxRequest::Workspace(step) => step.run(lua),
                     InboxRequest::Operator { operation, scope } => {
                         script::inbox::run(lua, operation, scope.as_ref())
                     }

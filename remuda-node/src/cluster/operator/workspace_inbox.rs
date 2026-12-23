@@ -1,0 +1,313 @@
+//! Execute a Butler workspace composition plan through existing Inbox grants.
+
+use super::inbox;
+use crate::cluster::membership::{nodes, registry::NodeState};
+use crate::script::{
+    image::{CallerContext, CallerKind, Image},
+    workspace_inbox::Step,
+};
+use remuda_core::{
+    protocol::Response,
+    workspace::{
+        cluster_inbox::{HistoryDirection, WorkspaceInboxOp},
+        inbox::InboxOp,
+    },
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::{
+    collections::BTreeSet,
+    io,
+    time::{Duration, Instant},
+};
+
+const STANDALONE: &str = "local";
+const DENIED: &str = "operator inbox access denied";
+const READ_CONCURRENCY: usize = 4;
+const READ_BUDGET: Duration = Duration::from_secs(5);
+// Allow for the inner JSON to be quoted again on a paired transport.
+const PAGE_BUDGET: usize = 1536 * 1024;
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Call {
+    source: String,
+    operation: InboxOp,
+    request_id: Option<String>,
+}
+
+pub(crate) fn local(image: &Image, caller: CallerContext, request: WorkspaceInboxOp) -> Response {
+    if !matches!(caller.kind, CallerKind::Outside) {
+        return Response::error(DENIED);
+    }
+    let result = (|| {
+        let (local, sources) = inbox::native_workspace_sources()?;
+        Ok::<_, io::Error>(execute(image, request, sources, |call| {
+            if call.source == local {
+                return Ok(image
+                    .paired_inbox(
+                        call.operation.clone(),
+                        inbox::configured_owner_mailbox()?,
+                        call.request_id.as_deref(),
+                    )
+                    .map_or_else(Response::error, Response::Value));
+            }
+            inbox::route_native(
+                &call.source,
+                call.operation.clone(),
+                call.request_id.as_deref(),
+            )
+        }))
+    })();
+    result.unwrap_or_else(|error| Response::error(error.to_string()))
+}
+
+pub(super) fn admitted_sources() -> io::Result<(String, Vec<String>)> {
+    let Some(snapshot) = nodes::snapshot()? else {
+        return Ok((STANDALONE.into(), vec![STANDALONE.into()]));
+    };
+    let local = snapshot.identity.node_fp.clone();
+    let peers = snapshot
+        .entries()
+        .iter()
+        .filter(|node| node.state == NodeState::Admitted)
+        .map(|node| node.node_fp.clone())
+        .collect();
+    Ok((local, peers))
+}
+
+fn approved(request: &WorkspaceInboxOp, sources: &[String], calls: &[Call]) -> bool {
+    let mut seen = BTreeSet::new();
+    calls.iter().all(|call| {
+        sources.contains(&call.source)
+            && seen.insert(&call.source)
+            && match (request, &call.operation) {
+                (
+                    WorkspaceInboxOp::History {
+                        direction, cursors, ..
+                    },
+                    InboxOp::History {
+                        session: None,
+                        instance_id: None,
+                        node: None,
+                        thread_id: None,
+                        before_seq,
+                        after_seq,
+                    },
+                ) => {
+                    let cursor = cursors.get(&call.source);
+                    call.request_id.is_none()
+                        && match direction {
+                            HistoryDirection::Older => {
+                                after_seq.is_none()
+                                    && before_seq.is_some()
+                                    && *before_seq == cursor.and_then(|cursor| cursor.before_seq)
+                            }
+                            HistoryDirection::Newer => {
+                                before_seq.is_none()
+                                    && *after_seq == cursor.and_then(|cursor| cursor.newest_seq)
+                            }
+                            _ => before_seq.is_none() && after_seq.is_none(),
+                        }
+                }
+                (
+                    WorkspaceInboxOp::ReplyAll {
+                        source,
+                        message_id,
+                        text,
+                        request_id,
+                    },
+                    InboxOp::ReplyAll {
+                        message_id: planned_id,
+                        text: planned_text,
+                    },
+                ) => {
+                    source == &call.source
+                        && message_id == planned_id
+                        && text == planned_text
+                        && Some(request_id) == call.request_id.as_ref()
+                }
+                _ => false,
+            }
+    })
+}
+
+fn execute(
+    image: &Image,
+    request: WorkspaceInboxOp,
+    mut sources: Vec<String>,
+    dispatch: impl Fn(&Call) -> io::Result<Response> + Sync,
+) -> Response {
+    if let WorkspaceInboxOp::History {
+        only_sources: Some(only),
+        ..
+    } = &request
+    {
+        sources.retain(|source| only.contains(source));
+    }
+    let args = json!(request);
+    let scope = json!(sources);
+    let calls: Vec<Call> = match image
+        .workspace_inbox_step(Step::Plan(args.clone(), scope.clone()))
+        .and_then(|plan| {
+            serde_json::from_str::<Vec<Call>>(&plan).map_err(|error| error.to_string())
+        }) {
+        Ok(calls) if approved(&request, &sources, &calls) => calls,
+        Ok(_) => return Response::error("Butler proposed an invalid Inbox operation"),
+        Err(error) => return Response::error(error),
+    };
+    let write = request.is_write();
+    let outcomes = dispatch_calls(&calls, write, dispatch);
+    let result =
+        image.workspace_inbox_step(Step::Finish(args, json!(calls), json!(outcomes), scope));
+    match result {
+        Ok(value) => Response::Value(value),
+        Err(_) if write && !calls.is_empty() => Response::Uncertain,
+        Err(error) => Response::error(error),
+    }
+}
+
+fn dispatch_calls(
+    calls: &[Call],
+    write: bool,
+    dispatch: impl Fn(&Call) -> io::Result<Response> + Sync,
+) -> Vec<Value> {
+    let mut remaining = PAGE_BUDGET;
+    let deadline = Instant::now() + READ_BUDGET;
+    let mut outcomes = Vec::with_capacity(calls.len());
+    for batch in calls.chunks(READ_CONCURRENCY) {
+        if !write && (remaining == 0 || Instant::now() >= deadline) {
+            outcomes.resize(calls.len(), json!({"status":"deferred"}));
+            break;
+        }
+        let results = std::thread::scope(|scope| {
+            let tasks: Vec<_> = batch
+                .iter()
+                .map(|call| scope.spawn(|| dispatch(call)))
+                .collect();
+            tasks
+                .into_iter()
+                .map(|task| {
+                    task.join()
+                        .unwrap_or_else(|_| Err(io::Error::other("Inbox worker stopped")))
+                })
+                .collect::<Vec<_>>()
+        });
+        outcomes.extend(
+            results
+                .into_iter()
+                .map(|result| encode_outcome(result, write, &mut remaining)),
+        );
+    }
+    outcomes
+}
+
+fn encode_outcome(result: io::Result<Response>, write: bool, remaining: &mut usize) -> Value {
+    match result {
+        Ok(Response::Value(value)) if value.len() <= *remaining => {
+            *remaining -= value.len();
+            match serde_json::from_str::<Value>(&value) {
+                Ok(value) if value.is_object() => json!({"status":"ok", "value":value}),
+                _ if write => json!({"status":"uncertain"}),
+                _ => json!({"status":"unavailable"}),
+            }
+        }
+        Ok(Response::Error(reason)) if write && reason == DENIED => json!({"status":"uncertain"}),
+        Ok(Response::Error(reason)) => json!({"status":"rejected", "reason":reason}),
+        _ if write => json!({"status":"uncertain"}),
+        Ok(Response::Value(_)) => json!({"status":"deferred"}),
+        Err(error) if error.kind() == io::ErrorKind::PermissionDenied => json!({"status":"denied"}),
+        _ => json!({"status":"unavailable"}),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use remuda_core::workspace::cluster_inbox::HistoryCursor;
+    use std::collections::BTreeMap;
+
+    #[test]
+    fn a_write_uses_the_exact_authorized_source_anchor_and_request_id() {
+        let request = WorkspaceInboxOp::ReplyAll {
+            source: "one".into(),
+            message_id: "anchor".into(),
+            text: "reply".into(),
+            request_id: "stable".into(),
+        };
+        let mut plan = vec![Call {
+            source: "one".into(),
+            operation: InboxOp::ReplyAll {
+                message_id: "anchor".into(),
+                text: "reply".into(),
+            },
+            request_id: Some("stable".into()),
+        }];
+        assert!(approved(&request, &["one".into()], &plan));
+        assert!(!approved(&request, &["two".into()], &plan));
+        plan.push(plan[0].clone());
+        assert!(!approved(&request, &["one".into()], &plan));
+        plan.pop();
+        plan[0].request_id = Some("different".into());
+        assert!(!approved(&request, &["one".into()], &plan));
+    }
+
+    #[test]
+    fn history_plan_cannot_read_threads_or_reuse_a_different_sources_cursor() {
+        let request = WorkspaceInboxOp::History {
+            direction: HistoryDirection::Older,
+            only_sources: None,
+            cursors: BTreeMap::from([
+                (
+                    "one".into(),
+                    HistoryCursor {
+                        loaded: true,
+                        before_seq: Some(7),
+                        newest_seq: Some(10),
+                    },
+                ),
+                (
+                    "two".into(),
+                    HistoryCursor {
+                        loaded: true,
+                        before_seq: Some(25),
+                        newest_seq: Some(30),
+                    },
+                ),
+            ]),
+        };
+        let mut call = Call {
+            source: "two".into(),
+            operation: InboxOp::History {
+                session: None,
+                instance_id: None,
+                node: None,
+                thread_id: None,
+                before_seq: Some(25),
+                after_seq: None,
+            },
+            request_id: None,
+        };
+        assert!(approved(
+            &request,
+            &["one".into(), "two".into()],
+            &[call.clone()]
+        ));
+        call.source = "one".into();
+        assert!(!approved(
+            &request,
+            &["one".into(), "two".into()],
+            &[call.clone()]
+        ));
+        if let InboxOp::History {
+            before_seq,
+            thread_id,
+            ..
+        } = &mut call.operation
+        {
+            *before_seq = Some(7);
+            *thread_id = Some("thread".into());
+        }
+        assert!(!approved(&request, &["one".into()], &[call]));
+    }
+}

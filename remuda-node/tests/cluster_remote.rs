@@ -5539,6 +5539,11 @@ fn exercise_group_butler_thread(topic_peer: Option<GroupTopicPeer>) {
         .iter()
         .any(|row| row["message_id"] == second_reply && row["is_read"] == false));
 
+    // Snapshot the same authorization and mailbox through the old and new
+    // transports before opening the thread changes read state.
+    if topic_peer.is_none() {
+        verify_workspace_inbox(&native, &home_id, root, &first, &second);
+    }
     let history = InboxOp::History {
         session: None,
         instance_id: None,
@@ -5585,6 +5590,46 @@ fn exercise_group_butler_thread(topic_peer: Option<GroupTopicPeer>) {
         );
         assert_eq!(list()["messages"].as_array().unwrap().len(), 4);
     }
+}
+
+fn verify_workspace_inbox(
+    native: &dyn remuda::workspace::inbox::Inbox,
+    home: &str,
+    root: &str,
+    first: &Node,
+    second: &Node,
+) {
+    use remuda::workspace::inbox::{HistoryDirection, WorkspaceInboxOp};
+    use remuda_core::workspace::inbox::InboxOp;
+
+    let legacy = group_inbox_value(native.request_at(home, InboxOp::History {
+        session: None, instance_id: None, node: None, thread_id: None,
+        before_seq: None, after_seq: None,
+    }, None));
+    let history = WorkspaceInboxOp::History {
+        direction: HistoryDirection::Recent, cursors: Default::default(), only_sources: None,
+    };
+    let expected = legacy["messages"].as_array().unwrap();
+    let page = group_inbox_value(native.workspace_inbox(&history));
+    let actual = page["messages"].as_array().unwrap();
+    assert_eq!(page["coverage"][home], "ok");
+    assert_eq!(actual.iter().filter(|row| row["source"] == home).count(), expected.len());
+    for message in expected {
+        assert!(actual.iter().any(|row| row["source"] == home && row["message"] == *message));
+    }
+    let reply = |source| WorkspaceInboxOp::ReplyAll {
+        source, message_id: root.into(), text: "Workspace group reply".into(), request_id: "workspace-reply".into(),
+    };
+    let refused = group_inbox_value(native.workspace_inbox(&reply("ungranted".into())));
+    assert_eq!(refused["status"], "denied");
+    let op = reply(home.into());
+    let sent = group_inbox_value(native.workspace_inbox(&op));
+    assert_eq!(sent["status"], "ok", "{sent}");
+    assert_eq!(group_inbox_value(native.workspace_inbox(&op)), sent);
+    let id = sent["value"]["message_id"].as_str().unwrap();
+    wait_for("both participants receive the single workspace reply", Duration::from_secs(15), || {
+        group_butler_row(first, id).is_object() && group_butler_row(second, id).is_object()
+    });
 }
 
 fn verify_separate_group_topic(

@@ -2759,6 +2759,11 @@ fn handle_request(
             };
             reply(&stream, &response)
         }
+        Request::LocalWorkspaceInboxV1(operation) => {
+            let caller = caller_context(&stream, registry, accepted);
+            let response = crate::cluster::operator::workspace_inbox::local(image, caller, operation);
+            reply(&stream, &response)
+        }
         Request::LocalOperatorInboxAt {
             destination,
             operation,

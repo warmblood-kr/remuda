@@ -273,6 +273,16 @@ impl Grants {
     }
 }
 
+pub(super) fn native_workspace_sources() -> io::Result<(String, Vec<String>)> {
+    let (local, mut sources) = super::workspace_inbox::admitted_sources()?;
+    let grants = Grants::load_or_empty()?;
+    sources.retain(|peer| grants.native_permits(peer));
+    sources.push(local.clone());
+    sources.sort_unstable();
+    sources.dedup();
+    Ok((local, sources))
+}
+
 pub(crate) fn native_routes() -> io::Result<InboxRoutes> {
     let local = membership::nodes::load()?.map(|(local, _)| local.node_fp);
     let grants = Grants::load_or_empty()?;
