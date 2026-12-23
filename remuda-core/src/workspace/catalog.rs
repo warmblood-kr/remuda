@@ -13,11 +13,9 @@ pub struct Selection {
     pub instance: String,
 }
 
-/// Resolve a remote team leader against the primary and peer catalogs.
-///
-/// Include all matching catalog sources, even unusable ones. A duplicate
-/// fingerprint makes the relationship ambiguous. The caller determines which
-/// observations are current and usable.
+/// Resolve a remote leader from one current catalog source.
+/// Include unusable sources when checking for duplicate fingerprints.
+/// The caller determines which observations are usable.
 pub fn remote_leader_source<'a, Source>(
     claim: &RemoteTeamLeader,
     member_node: &str,
