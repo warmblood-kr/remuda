@@ -312,6 +312,7 @@ fn encode_outcome(
             }
         }
         _ if write => json!({"status":"uncertain"}),
+        Ok(Response::Value(value)) if value.len() > PAGE_BUDGET => json!({"status":"legacy"}),
         Ok(Response::Value(_)) => json!({"status":"deferred"}),
         Err(error) if error.kind() == io::ErrorKind::PermissionDenied => json!({"status":"denied"}),
         _ => json!({"status":"unavailable"}),
@@ -323,6 +324,26 @@ mod tests {
     use super::*;
     use remuda_core::workspace::cluster_inbox::HistoryCursor;
     use std::collections::BTreeMap;
+
+    #[test]
+    fn a_read_that_cannot_fit_alone_does_not_get_deferred_forever() {
+        let mut remaining = PAGE_BUDGET;
+        let big = || Ok(Response::Value("a".repeat(PAGE_BUDGET + 1)));
+        assert_eq!(
+            encode_outcome(big(), false, true, &mut remaining)["status"],
+            "legacy"
+        );
+        assert_eq!(
+            encode_outcome(big(), true, false, &mut remaining)["status"],
+            "uncertain"
+        );
+        remaining = 10;
+        let valid = Ok(Response::Value(r#"{"messages":[]}"#.into()));
+        assert_eq!(
+            encode_outcome(valid, false, true, &mut remaining)["status"],
+            "deferred"
+        );
+    }
 
     #[test]
     fn a_write_uses_the_exact_authorized_source_anchor_and_request_id() {

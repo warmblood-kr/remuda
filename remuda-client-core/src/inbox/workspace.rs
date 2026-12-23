@@ -55,7 +55,7 @@ impl WorkspaceHistory {
                 {
                     return Err(io::Error::new(
                         io::ErrorKind::Unsupported,
-                        "An authorized mailbox requires the previous Inbox history protocol",
+                        "An authorized mailbox requires a direct Inbox history read",
                     ));
                 }
                 Ok(page)
@@ -246,6 +246,8 @@ pub(super) fn invoke(
         Denied,
         Rejected { reason: String },
         Uncertain,
+        Legacy,
+        Deferred,
     }
     let settled = |message| {
         Err(Failure {
@@ -272,6 +274,7 @@ pub(super) fn invoke(
                 .ok_or_else(|| Failure::unknown(request)),
             Ok(Answer::Denied) => settled("Inbox access denied. Draft kept.".into()),
             Ok(Answer::Rejected { reason }) => settled(reason),
+            Ok(Answer::Legacy | Answer::Deferred) if !operation.is_write() => return None,
             _ => unconfirmed(),
         },
         _ => unconfirmed(),
