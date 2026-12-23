@@ -236,6 +236,8 @@ pub enum Request {
     /// Local human operator inbox. The daemon derives the caller from IPC.
     AgentRecovery(crate::workspace::agent_recovery::Operation),
     LocalOperatorInbox(crate::workspace::inbox::InboxOp),
+    /// Versioned cluster Inbox for an authenticated local operator.
+    LocalWorkspaceInboxV1(crate::workspace::cluster_inbox::WorkspaceInboxOp),
     /// Explicit mailbox destination for a local human operator.
     LocalOperatorInboxAt {
         destination: String,

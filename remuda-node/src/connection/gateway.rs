@@ -730,6 +730,7 @@ pub fn authorize(request: &Request) -> Result<(), String> {
         Request::AgentRecovery(operation) if operation.permitted_shape() => Ok(()),
         Request::AgentRecovery(_) => Err(refusal("AgentRecovery")),
         Request::LocalOperatorInbox(_) => Err(refusal("LocalOperatorInbox")),
+        Request::LocalWorkspaceInboxV1(_) => Err(refusal("LocalWorkspaceInboxV1")),
         Request::LocalOperatorInboxAt { .. } => Err(refusal("LocalOperatorInboxAt")),
         Request::LocalButlerInbox { .. } => Err(refusal("LocalButlerInbox")),
         InboxRoutes | InboxRoutesFor { .. } => Err(refusal("LocalOperatorInboxRoutes")),

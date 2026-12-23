@@ -30,6 +30,7 @@ pub mod mcp;
 pub mod packages;
 pub mod tick;
 mod work;
+pub(crate) mod workspace_inbox;
 
 use crate::connection::local as client;
 use crate::session::service::SessionService;

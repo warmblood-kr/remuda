@@ -1,5 +1,8 @@
 //! Inbox projections and authenticated service ports shared by workspace views.
 
+pub use remuda_core::workspace::cluster_inbox::{
+    HistoryCursor, HistoryDirection, WorkspaceInboxOp,
+};
 use remuda_core::{protocol::Response, workspace::inbox::InboxOp};
 use serde::{Deserialize, Serialize};
 use std::io;
@@ -13,6 +16,15 @@ pub trait Inbox: Send + Sync {
     fn supports(&self, selection: &Selection) -> bool;
     /// Send an already scoped operation. Mailbox-wide queries have no live selection.
     fn request(&self, command: InboxOp) -> io::Result<Response>;
+
+    /// Call the connected node's versioned workspace Inbox. Older client
+    /// adapters may support the individual mailbox primitives only.
+    fn workspace_inbox(&self, _: &WorkspaceInboxOp) -> io::Result<Response> {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "workspace Inbox v1 unavailable",
+        ))
+    }
 
     fn supports_attachments(&self) -> bool {
         false

@@ -2,6 +2,7 @@
 
 pub mod agent_recovery;
 pub mod catalog;
+pub mod cluster_inbox;
 pub mod events;
 pub mod inbox;
 pub mod line_submission;
