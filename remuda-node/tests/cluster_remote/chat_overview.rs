@@ -11,6 +11,10 @@ fn operator_node(label: &str) -> Node {
 }
 
 fn inbox_seed(node: &Node, label: &str, count: u8, read: bool) {
+    seed_mail(node, label, count, read, false);
+}
+
+fn seed_mail(node: &Node, label: &str, count: u8, read: bool, one_thread: bool) {
     let script = format!(
         r#"
         local db = assert(remuda._butler_simple_inbox).db
@@ -19,8 +23,11 @@ fn inbox_seed(node: &Node, label: &str, count: u8, read: bool) {
         local agent = assert(remuda._butler_bus.agents.butler)
         for i = 1, {count} do
           local id = string.format('01ARZ3NDEKTSV4RRFFQ69G5F%02d', i)
+          local root = {one_thread} and '01ARZ3NDEKTSV4RRFFQ69G5F01' or id
           local envelope = remuda.json.encode({{
             id = id, created_at = '2026-12-23T01:00:00Z', subject = 'Fixture Chat',
+            references = root ~= id and {{root}} or nil,
+            in_reply_to = root ~= id and root or nil,
             read_receipt = true, from = {{id=agent.id, alias='butler', kind='agent',
               host='local', session=agent.session_name, instance_id=agent.instance_id}},
             to = {{{{id=owner, kind='operator', alias='operator', host='local'}}}},
@@ -245,4 +252,95 @@ fn open_peer_thread_on_pty(home: &Node, peer: &Node, before: &[String; 2]) {
     tui.wait_for("Chat · Unread", timeout);
     assert!(tui.screen_text().contains("HOME_COLLISION-1"));
     assert!(!tui.screen_text().contains("PEER_COLLISION-1"));
+}
+
+#[test]
+#[ignore = "requires the real Butler mod in REMUDA_BUTLER_MAIL_TEST_REPO"]
+fn older_chat_pages_retry_the_same_origin_without_marking_read() {
+    let repo = PathBuf::from(std::env::var_os("REMUDA_BUTLER_MAIL_TEST_REPO").unwrap());
+    let home = operator_node("older-home");
+    let mut peer = operator_node("older-peer");
+    admit_pair(&home, &peer);
+    let listener = Listener::start(&peer);
+    point_client_at(&home, &peer, &listener);
+    boot_paired_inline_butler(&home, &repo, "sleep 90");
+    boot_paired_inline_butler(&peer, &repo, "sleep 90");
+    seed_mail(&home, "HOME_COLLISION", 22, false, true);
+    seed_mail(&peer, "PEER_THREAD", 22, false, true);
+    let label = remuda::cluster::membership::addressing::node_label(&peer.fingerprint());
+    let mut tui = overview_tui(&home, Some(&format!("{label}/butler")));
+    let timeout = Duration::from_secs(12);
+    tui.wait_for("Remuda >", timeout);
+    tui.writer.write_all(b"\x1c").unwrap();
+    tui.wait_for("F8 Chat", timeout);
+    tui.writer.write_all(b"\x1b[19~").unwrap();
+    tui.wait_for("PEER_THREAD-1", timeout);
+    let peer_selected = |tui: &RemoteTui| {
+        tui.screen_text()
+            .lines()
+            .any(|line| line.starts_with('›') && line.trim_end().ends_with("PEER_THREAD-1"))
+    };
+    if !peer_selected(&tui) {
+        tui.writer.write_all(b"\x1b[B").unwrap();
+    }
+    wait_for("selected peer thread", timeout, || peer_selected(&tui));
+    tui.writer.write_all(b"\r").unwrap();
+    tui.wait_for(&format!("Thread · {label}"), timeout);
+    tui.wait_for("PEER_THREAD-20", timeout);
+    tui.wait_for("PgUp older", timeout);
+    // Keep an unread oldest row after the intentional read on explicit open.
+    // This makes an accidental repeat of recent History observable in SQLite.
+    eval_node(
+        &peer,
+        r#"
+      local db = assert(remuda._butler_simple_inbox).db
+      assert(db:exec("UPDATE simple_inbox SET is_read = 0 WHERE message_id = '01ARZ3NDEKTSV4RRFFQ69G5F01'"))
+      return "seeded unread oldest row"
+    "#,
+    );
+    let before = [sqlite_state(&home), sqlite_state(&peer)];
+    tui.writer.write_all(b"\x1b[5~").unwrap();
+    wait_for("first older page", timeout, || {
+        tui.screen_text().contains("PgUp older") && {
+            tui.writer.write_all(b"\x1b[A").unwrap();
+            tui.screen_text()
+                .lines()
+                .any(|line| line.trim_end() == "PEER_THREAD-3")
+        }
+    });
+    assert_eq!([sqlite_state(&home), sqlite_state(&peer)], before);
+
+    peer.stop_daemon();
+    tui.writer.write_all(b"\x1b[5~").unwrap();
+    tui.wait_for("PgUp retry", timeout);
+    assert!(tui
+        .screen_text()
+        .lines()
+        .any(|line| line.trim_end() == "PEER_THREAD-3"));
+    assert_eq!(sqlite_state(&home), before[0]);
+    peer.restart_daemon();
+    boot_paired_inline_butler(&peer, &repo, "sleep 90");
+    assert_eq!(sqlite_state(&peer), before[1]);
+    tui.writer.write_all(b"\x1b[5~").unwrap();
+    wait_for("oldest message after retry", timeout, || {
+        tui.writer.write_all(b"\x1b[A").unwrap();
+        tui.screen_text()
+            .lines()
+            .any(|line| line.trim_end() == "PEER_THREAD-1")
+    });
+    let screen = tui.screen_text();
+    assert_eq!(
+        screen
+            .lines()
+            .filter(|line| line.trim_end() == "PEER_THREAD-3")
+            .count(),
+        1
+    );
+    assert!(!screen.contains("HOME_COLLISION"));
+    assert!(!screen.contains("PgUp"));
+    assert_eq!([sqlite_state(&home), sqlite_state(&peer)], before);
+    tui.writer.write_all(b"\x1b").unwrap();
+    tui.wait_for("Chat · All conversations", timeout);
+    assert!(peer_selected(&tui));
+    assert_eq!([sqlite_state(&home), sqlite_state(&peer)], before);
 }

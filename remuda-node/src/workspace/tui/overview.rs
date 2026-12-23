@@ -4,11 +4,11 @@ use super::conversation::{plain_lines, plain_row};
 use crate::cluster::membership::addressing::node_label;
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind};
 use remuda_client_core::inbox::{
-    topics, Coverage, Failure, HistoryCursor, HistoryDirection, Inbox, InboxSource, Page, Reply,
-    Request, WorkspaceHistory, WorkspaceInboxOp,
+    topics, Coverage, Failure, HistoryCursor, HistoryDirection, Inbox, InboxSource, Message, Page,
+    Reply, Request, WorkspaceHistory, WorkspaceInboxOp,
 };
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, HashSet},
     io::{self, Write},
     sync::{mpsc, Arc},
 };
@@ -22,7 +22,7 @@ pub(super) struct Overview {
     view: Option<View>,
     job: Option<Job>,
     thread: Option<Thread>,
-    thread_job: Option<mpsc::Receiver<Result<Page, Failure>>>,
+    thread_job: Option<ThreadJob>,
 }
 
 struct Job {
@@ -63,9 +63,16 @@ struct ThreadTarget {
     id: String,
 }
 
+struct ThreadJob {
+    answer: mpsc::Receiver<Result<Page, Failure>>,
+    before_seq: Option<u64>,
+}
+
 struct Thread {
     target: ThreadTarget,
     result: Option<Result<Page, Failure>>,
+    older_error: Option<Failure>,
+    prepended: usize,
     offset: usize,
 }
 
@@ -93,21 +100,23 @@ impl Overview {
             .view
             .as_ref()
             .and_then(|view| view.visible().nth(view.selected)?.target.clone());
-        let (Some(inbox), Some(target)) = (&self.inbox, target) else {
-            return;
+        let Some(target) = target else { return };
+        if self.start_thread_read(&target, None) {
+            self.thread = Some(Thread::new(target));
+        }
+    }
+
+    fn start_thread_read(&mut self, target: &ThreadTarget, before_seq: Option<u64>) -> bool {
+        let Some(inbox) = self.inbox.clone() else {
+            return false;
         };
-        let inbox = Arc::clone(inbox);
-        let (sender, receiver) = mpsc::sync_channel(1);
-        let request = target.clone();
+        let target = target.clone();
+        let (sender, answer) = mpsc::sync_channel(1);
         std::thread::spawn(move || {
-            let _ = sender.send(request.open(inbox.as_ref()));
+            let _ = sender.send(target.read(inbox.as_ref(), before_seq));
         });
-        self.thread_job = Some(receiver);
-        self.thread = Some(Thread {
-            target,
-            result: None,
-            offset: 0,
-        });
+        self.thread_job = Some(ThreadJob { answer, before_seq });
+        true
     }
 
     fn event(&mut self, event: &Event) {
@@ -125,6 +134,12 @@ impl Overview {
                 }
                 KeyCode::Up => thread.offset = thread.offset.saturating_sub(1),
                 KeyCode::Down => thread.offset = thread.offset.saturating_add(1),
+                KeyCode::PageUp if self.thread_job.is_none() => {
+                    if let Some(before) = thread.before_seq() {
+                        let target = thread.target.clone();
+                        self.start_thread_read(&target, Some(before));
+                    }
+                }
                 _ => {}
             }
             return;
@@ -241,7 +256,7 @@ impl Overview {
 
     fn poll_thread(&mut self) {
         let Some(job) = &self.thread_job else { return };
-        let result = match job.try_recv() {
+        let result = match job.answer.try_recv() {
             Ok(result) => result,
             Err(mpsc::TryRecvError::Empty) => return,
             Err(mpsc::TryRecvError::Disconnected) => Err(Failure {
@@ -249,8 +264,13 @@ impl Overview {
                 uncertain: true,
             }),
         };
+        let older = job.before_seq.is_some();
         self.thread_job = None;
         if let Some(thread) = &mut self.thread {
+            if older {
+                thread.accept_older(result);
+                return;
+            }
             if let (Ok(page), Some(view)) = (&result, &mut self.view) {
                 view.confirm_read(&thread.target, page);
             }
@@ -261,7 +281,7 @@ impl Overview {
     pub(super) fn frame(&mut self, cols: u16, rows: u16) -> Option<String> {
         self.poll();
         if let Some(thread) = &mut self.thread {
-            return Some(thread.frame(cols.into(), rows.into()));
+            return Some(thread.frame(cols.into(), rows.into(), self.thread_job.is_some()));
         }
         let view = self.view.as_mut()?;
         Some(view.frame(cols, rows, self.job.is_some()))
@@ -269,20 +289,24 @@ impl Overview {
 }
 
 impl ThreadTarget {
-    fn open(&self, inbox: &dyn Inbox) -> Result<Page, Failure> {
-        // Same request as Browser's recent overview thread. Older and newer
-        // list navigation never reaches this route.
+    fn read(&self, inbox: &dyn Inbox, before_seq: Option<u64>) -> Result<Page, Failure> {
+        // A before cursor reads older history without triggering the read
+        // projection of an explicit recent thread open.
         let request = Request::History {
             thread_id: Some(self.id.clone()),
-            before_seq: None,
+            before_seq,
             after_seq: None,
         };
         match request.read_at(inbox, &self.source, None)? {
             Reply::Page(page)
-                if page
-                    .messages
-                    .iter()
-                    .all(|message| message.thread_id == self.id) =>
+                if page.messages.iter().all(|message| {
+                    message.thread_id == self.id
+                        && message.storage_node() == Some(self.source.destination())
+                }) && before_seq.is_none_or(|before| {
+                    page.previous_before_seq
+                        .is_none_or(|next| next > 0 && next < before)
+                        && page.newest_seq.is_none_or(|newest| newest < before)
+                }) =>
             {
                 Ok(page)
             }
@@ -295,7 +319,54 @@ impl ThreadTarget {
 }
 
 impl Thread {
-    fn frame(&mut self, width: usize, height: usize) -> String {
+    fn new(target: ThreadTarget) -> Self {
+        Self {
+            target,
+            result: None,
+            older_error: None,
+            prepended: 0,
+            offset: 0,
+        }
+    }
+
+    fn before_seq(&self) -> Option<u64> {
+        self.result
+            .as_ref()?
+            .as_ref()
+            .ok()?
+            .previous_before_seq
+            .filter(|before| *before > 0)
+    }
+
+    fn accept_older(&mut self, result: Result<Page, Failure>) {
+        let Some(Ok(page)) = &mut self.result else {
+            return;
+        };
+        let mut older = match result {
+            Ok(older) => older,
+            Err(error) => {
+                self.older_error = Some(error);
+                return;
+            }
+        };
+        // The dispatch has already verified that every message belongs to this
+        // source and thread. Keep the displayed copy if two pages overlap.
+        let mut seen: HashSet<_> = page
+            .messages
+            .iter()
+            .map(|message| message.message_id.clone())
+            .collect();
+        older
+            .messages
+            .retain(|message| seen.insert(message.message_id.clone()));
+        self.prepended += older.messages.len();
+        older.messages.append(&mut page.messages);
+        page.messages = older.messages;
+        page.previous_before_seq = older.previous_before_seq;
+        self.older_error = None;
+    }
+
+    fn frame(&mut self, width: usize, height: usize, loading: bool) -> String {
         let title = format!(
             "Thread · {}",
             source_label(self.target.source.destination())
@@ -309,27 +380,46 @@ impl Thread {
             Some(Ok(page)) => page
                 .messages
                 .iter()
-                .flat_map(|message| {
-                    let mut lines = vec![plain_row(
-                        &format!("{} · {}", message.from.alias, message.created_at),
-                        width,
-                    )];
-                    for line in crate::document::decisions::body(message).lines() {
-                        lines.extend(plain_lines(line, width));
+                .enumerate()
+                .flat_map(|(index, message)| {
+                    let lines = message_lines(message, width);
+                    if index < self.prepended {
+                        self.offset = self.offset.saturating_add(lines.len());
                     }
-                    lines.push(String::new());
                     lines
                 })
                 .collect(),
         };
+        self.prepended = 0;
         let room = height.saturating_sub(2);
         self.offset = self.offset.min(content.len().saturating_sub(room));
         let mut lines = vec![plain_row(&title, width)];
         lines.extend(content.into_iter().skip(self.offset).take(room));
-        lines.push(plain_row("↑↓ scroll · Esc Chat list", width));
+        let control = "↑↓ scroll · Esc Chat list";
+        let footer = match (self.before_seq(), loading, &self.older_error) {
+            (Some(_), true, _) => format!("{control} · Loading older…"),
+            (Some(_), false, Some(error)) => {
+                format!("{control} · PgUp retry · {}", error.message)
+            }
+            (Some(_), false, None) => format!("{control} · PgUp older"),
+            _ => control.to_owned(),
+        };
+        lines.push(plain_row(&footer, width));
         lines.truncate(height);
         format!("\x1b[?25l{}", lines.join("\r\n"))
     }
+}
+
+fn message_lines(message: &Message, width: usize) -> Vec<String> {
+    let mut lines = vec![plain_row(
+        &format!("{} · {}", message.from.alias, message.created_at),
+        width,
+    )];
+    for line in crate::document::decisions::body(message).lines() {
+        lines.extend(plain_lines(line, width));
+    }
+    lines.push(String::new());
+    lines
 }
 
 impl View {
@@ -601,5 +691,56 @@ fn source_label(origin: &str) -> String {
         node_label(origin)
     } else {
         origin.to_owned()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn leaving_a_pending_older_page_preserves_the_overview() {
+        let (sender, answer) = mpsc::sync_channel(1);
+        let mut overview = Overview::new(None);
+        overview.view = Some(View {
+            unread: true,
+            offset: 3,
+            selected: 5,
+            ..View::default()
+        });
+        overview.thread = Some(Thread::new(ThreadTarget {
+            source: InboxSource::local("node".into()),
+            id: "thread".into(),
+        }));
+        overview.thread_job = Some(ThreadJob {
+            answer,
+            before_seq: Some(20),
+        });
+
+        overview.event(&Event::Key(KeyEvent::from(KeyCode::Esc)));
+        sender.send(Ok(Page::default())).unwrap();
+        overview.poll_thread();
+
+        let view = overview.view.unwrap();
+        assert!(overview.thread.is_none());
+        assert!(overview.thread_job.is_none());
+        assert_eq!((view.unread, view.offset, view.selected), (true, 3, 5));
+    }
+
+    #[test]
+    fn accepting_an_empty_older_page_ends_pagination() {
+        let mut thread = Thread::new(ThreadTarget {
+            source: InboxSource::local("node".into()),
+            id: "thread".into(),
+        });
+        thread.result = Some(Ok(Page {
+            previous_before_seq: Some(20),
+            ..Page::default()
+        }));
+
+        thread.accept_older(Ok(Page::default()));
+
+        assert_eq!(thread.before_seq(), None);
+        assert!(thread.older_error.is_none());
     }
 }
