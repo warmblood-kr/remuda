@@ -1,14 +1,14 @@
 //! Inbox projections and authenticated service ports shared by workspace views.
 
 pub use remuda_core::workspace::cluster_inbox::{
-    HistoryCursor, HistoryDirection, WorkspaceInboxOp,
+    HistoryCursor, HistoryDirection, ReplyCursor, WorkspaceInboxOp,
 };
 use remuda_core::{protocol::Response, workspace::inbox::InboxOp};
 use serde::{Deserialize, Serialize};
 use std::io;
 
 mod workspace;
-pub use workspace::{Coverage, WorkspaceHistory};
+pub use workspace::{Coverage, WorkspaceHistory, WorkspaceReplyEvents};
 
 pub use remuda_core::workspace::catalog::Selection;
 pub use remuda_core::workspace::inbox::{

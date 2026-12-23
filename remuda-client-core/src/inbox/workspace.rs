@@ -111,6 +111,68 @@ impl WorkspaceHistory {
     }
 }
 
+#[derive(Deserialize)]
+pub struct WorkspaceReplyEvents<T> {
+    pages: Vec<SourcePage<T>>,
+    pub coverage: BTreeMap<String, Coverage>,
+    default_home: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct SourcePage<T> {
+    source: String,
+    value: T,
+}
+
+impl<T: serde::de::DeserializeOwned> WorkspaceReplyEvents<T> {
+    pub fn load(inbox: &dyn Inbox, request: &WorkspaceInboxOp) -> io::Result<Self> {
+        match workspace_response(inbox, request)? {
+            Response::Value(value) => {
+                let result: Self = serde_json::from_str(&value).map_err(io::Error::other)?;
+                if result
+                    .coverage
+                    .values()
+                    .any(|status| *status == Coverage::Legacy)
+                {
+                    return Err(io::Error::new(
+                        io::ErrorKind::Unsupported,
+                        "An authorized mailbox requires the previous reply events protocol",
+                    ));
+                }
+                Ok(result)
+            }
+            Response::Error(reason) => Err(io::Error::other(reason)),
+            _ => Err(io::Error::other(
+                "Could not load workspace reply events from Butler",
+            )),
+        }
+    }
+
+    pub fn sources(&self) -> Vec<InboxSource> {
+        self.coverage
+            .keys()
+            .map(|source| InboxSource {
+                destination: source.clone(),
+                remote_node: None,
+                default_home: self.default_home.clone(),
+            })
+            .collect()
+    }
+
+    pub fn into_pages(self) -> impl Iterator<Item = (InboxSource, T)> {
+        self.pages.into_iter().map(move |row| {
+            (
+                InboxSource {
+                    destination: row.source,
+                    remote_node: None,
+                    default_home: self.default_home.clone(),
+                },
+                row.value,
+            )
+        })
+    }
+}
+
 fn workspace_response(inbox: &dyn Inbox, request: &WorkspaceInboxOp) -> io::Result<Response> {
     match inbox.workspace_inbox(request)? {
         Response::Error(reason) if unsupported(&reason) => {
@@ -129,6 +191,8 @@ fn unsupported(reason: &str) -> bool {
     ) || first.contains("could not read the request: unknown variant `LocalWorkspaceInboxV1`")
         || first.contains("could not read the request: unknown variant `scoped`")
         || first.starts_with("unknown variant `scoped`, expected ")
+        || first.contains("could not read the request: unknown variant `reply_events`")
+        || first.starts_with("unknown variant `reply_events`, expected ")
         || matches!(
             first,
             "unsupported workspace inbox operation"

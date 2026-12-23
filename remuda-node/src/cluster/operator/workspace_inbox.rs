@@ -137,6 +137,18 @@ fn approved(request: &WorkspaceInboxOp, sources: &[String], calls: &[Call]) -> b
                         }
                 }
                 (
+                    WorkspaceInboxOp::ReplyEvents { cursors, .. },
+                    InboxOp::ReplyEvents { after_seq, watched },
+                ) => {
+                    let cursor = cursors.get(&call.source);
+                    call.request_id.is_none()
+                        && *after_seq == cursor.and_then(|cursor| cursor.after_seq)
+                        && watched.as_slice()
+                            == cursor
+                                .map(|cursor| cursor.watched.as_slice())
+                                .unwrap_or_default()
+                }
+                (
                     WorkspaceInboxOp::ReplyAll {
                         source,
                         message_id,
@@ -179,11 +191,12 @@ fn execute(
     default_home: Option<&str>,
     dispatch: impl Fn(&Call) -> io::Result<Response> + Sync,
 ) -> Response {
-    if let WorkspaceInboxOp::History {
-        only_sources: Some(only),
-        ..
-    } = &request
-    {
+    let only = match &request {
+        WorkspaceInboxOp::History { only_sources, .. }
+        | WorkspaceInboxOp::ReplyEvents { only_sources, .. } => only_sources.as_ref(),
+        _ => None,
+    };
+    if let Some(only) = only {
         sources.retain(|source| only.contains(source));
     }
     if let WorkspaceInboxOp::Scoped {
@@ -213,7 +226,10 @@ fn execute(
         Err(error) => return Response::error(error),
     };
     let write = request.is_write();
-    let overview = matches!(request, WorkspaceInboxOp::History { .. });
+    let overview = matches!(
+        request,
+        WorkspaceInboxOp::History { .. } | WorkspaceInboxOp::ReplyEvents { .. }
+    );
     let outcomes = dispatch_calls(&calls, write, overview, dispatch);
     let result =
         image.workspace_inbox_step(Step::Finish(args, json!(calls), json!(outcomes), scope));
