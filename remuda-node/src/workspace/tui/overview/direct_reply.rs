@@ -185,22 +185,22 @@ impl DirectReply {
         if let State::Draft(input) = &mut self.state {
             match event {
                 Event::Paste(text) => input.insert_text(text),
-                Event::Key(key) if key.kind == KeyEventKind::Press => {
-                    if matches!(input.handle_key(*key, keymap), ComposerAction::Submit(_))
+                Event::Key(key)
+                    if key.kind == KeyEventKind::Press
+                        && matches!(input.handle_key(*key, keymap), ComposerAction::Submit(_))
                         && !input.text().trim().is_empty()
-                        && input.text().len() <= 65536
-                    {
-                        let text = input.text().to_owned();
-                        match new_request_id() {
-                            Ok(id) => {
-                                self.state = State::Pending {
-                                    request_id: id.clone(),
-                                    text: text.clone(),
-                                };
-                                self.run(inbox, DirectReplyAction::Submit { text }, Some(id));
-                            }
-                            Err(_) => self.state = State::ReadOnly(Some(text)),
+                        && input.text().len() <= 65536 =>
+                {
+                    let text = input.text().to_owned();
+                    match new_request_id() {
+                        Ok(id) => {
+                            self.state = State::Pending {
+                                request_id: id.clone(),
+                                text: text.clone(),
+                            };
+                            self.run(inbox, DirectReplyAction::Submit { text }, Some(id));
                         }
+                        Err(_) => self.state = State::ReadOnly(Some(text)),
                     }
                 }
                 _ => {}
