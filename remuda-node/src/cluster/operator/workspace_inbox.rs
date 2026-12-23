@@ -9,7 +9,7 @@ use crate::script::{
 use remuda_core::{
     protocol::Response,
     workspace::{
-        cluster_inbox::{HistoryDirection, WorkspaceInboxOp},
+        cluster_inbox::{HistoryDirection, WorkspaceInboxOp, STANDALONE_INBOX},
         inbox::InboxOp,
     },
 };
@@ -21,7 +21,6 @@ use std::{
     time::{Duration, Instant},
 };
 
-const STANDALONE: &str = "local";
 const DENIED: &str = "operator inbox access denied";
 const READ_CONCURRENCY: usize = 4;
 const READ_BUDGET: Duration = Duration::from_secs(5);
@@ -42,7 +41,7 @@ pub(crate) fn local(image: &Image, caller: CallerContext, request: WorkspaceInbo
     }
     let result = (|| {
         let (local, sources) = inbox::native_workspace_sources()?;
-        Ok::<_, io::Error>(execute(image, request, sources, |call| {
+        Ok::<_, io::Error>(execute(image, request, sources, Some(&local), |call| {
             if call.source == local {
                 return Ok(image
                     .paired_inbox(
@@ -69,23 +68,29 @@ pub(super) fn paired(
     relay: &inbox::RelayDispatch,
     request: WorkspaceInboxOp,
 ) -> io::Result<Response> {
-    let sources = inbox::paired_routes(key, owner.is_some())?.destinations;
-    Ok(execute(image, request, sources, |call| {
-        let payload = serde_json::to_vec(&inbox::InboxRequest {
-            home: &call.source,
-            operation: call.operation.clone(),
-            request_id: call.request_id.as_deref(),
-        })?;
-        match inbox::route(key, &payload, owner, relay)? {
-            inbox::PairedReply::Outcome(response) => Ok(response),
-            inbox::PairedReply::HomeConnectionLost => Ok(Response::Uncertain),
-        }
-    }))
+    let routes = inbox::paired_routes(key, owner.is_some())?;
+    Ok(execute(
+        image,
+        request,
+        routes.destinations,
+        routes.legacy_home.as_deref(),
+        |call| {
+            let payload = serde_json::to_vec(&inbox::InboxRequest {
+                home: &call.source,
+                operation: call.operation.clone(),
+                request_id: call.request_id.as_deref(),
+            })?;
+            match inbox::route(key, &payload, owner, relay)? {
+                inbox::PairedReply::Outcome(response) => Ok(response),
+                inbox::PairedReply::HomeConnectionLost => Ok(Response::Uncertain),
+            }
+        },
+    ))
 }
 
 pub(super) fn admitted_sources() -> io::Result<(String, Vec<String>)> {
     let Some(snapshot) = nodes::snapshot()? else {
-        return Ok((STANDALONE.into(), vec![STANDALONE.into()]));
+        return Ok((STANDALONE_INBOX.into(), vec![STANDALONE_INBOX.into()]));
     };
     let local = snapshot.identity.node_fp.clone();
     let peers = snapshot
@@ -157,6 +162,7 @@ fn execute(
     image: &Image,
     request: WorkspaceInboxOp,
     mut sources: Vec<String>,
+    default_home: Option<&str>,
     dispatch: impl Fn(&Call) -> io::Result<Response> + Sync,
 ) -> Response {
     if let WorkspaceInboxOp::History {
@@ -182,6 +188,13 @@ fn execute(
     let result =
         image.workspace_inbox_step(Step::Finish(args, json!(calls), json!(outcomes), scope));
     match result {
+        Ok(value) if !write => match serde_json::from_str::<Value>(&value) {
+            Ok(mut page) if page.is_object() => {
+                page["default_home"] = json!(default_home);
+                Response::Value(page.to_string())
+            }
+            _ => Response::error("Butler returned an invalid workspace Inbox page"),
+        },
         Ok(value) => Response::Value(value),
         Err(_) if write && !calls.is_empty() => Response::Uncertain,
         Err(error) => Response::error(error),

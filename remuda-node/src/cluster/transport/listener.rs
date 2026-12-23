@@ -2069,8 +2069,7 @@ fn paired_inbox_reply(
     peer_fp: &str,
     dispatch: &FrameDispatcher,
 ) -> inbox::PairedReply {
-    let denied =
-        || inbox::PairedReply::Outcome(Response::error("operator inbox access denied"));
+    let denied = || inbox::PairedReply::Outcome(Response::error("operator inbox access denied"));
     match paired_inbox_access(state, key) {
         None => denied(),
         Some(access) => match state.limiter.acquire_peer(peer_fp) {
@@ -2085,7 +2084,9 @@ fn paired_inbox_reply(
                         dispatch.as_ref(),
                     )
                 } else if let Some(request) = payload.strip_prefix(inbox::CLIENT_WORKSPACE) {
-                    state.owner_inbox.workspace(key, request, is_owner, dispatch.as_ref())
+                    state
+                        .owner_inbox
+                        .workspace(key, request, is_owner, dispatch.as_ref())
                         .map(inbox::PairedReply::Outcome)
                 } else {
                     inbox::paired_routes(key, is_owner)
@@ -2121,7 +2122,8 @@ fn paired_control_reply(
     let key = opened.peer_static.as_slice();
     let payload = opened.payload.as_slice();
     if is_operator_inbox_payload(payload) {
-        return serde_json::to_vec(&paired_inbox_reply(state, key, payload, peer_fp, dispatch)).ok();
+        return serde_json::to_vec(&paired_inbox_reply(state, key, payload, peer_fp, dispatch))
+            .ok();
     }
     if let Some(payload) =
         payload.strip_prefix(crate::cluster::membership::join::CLIENT_WORKSPACE_EVENTS)

@@ -201,8 +201,12 @@ impl PairedConnection {
     ) -> io::Result<Response> {
         let answer = self.exchange(|exchange| {
             join::workspace_inbox(
-                exchange.address, exchange.issuer_key, exchange.client_key, exchange.now,
-                operation, exchange.route.standby.as_ref(),
+                exchange.address,
+                exchange.issuer_key,
+                exchange.client_key,
+                exchange.now,
+                operation,
+                exchange.route.standby.as_ref(),
             )
         });
         // Old listeners do not recognize this route. Require an authenticated
@@ -210,14 +214,21 @@ impl PairedConnection {
         if matches!(&answer, Err(error) if error.kind() == io::ErrorKind::PermissionDenied)
             && self.has_legacy_inbox()
         {
-            return Err(io::Error::new(io::ErrorKind::Unsupported, "workspace Inbox v1 unavailable"));
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "workspace Inbox v1 unavailable",
+            ));
         }
         answer
     }
 
     fn has_legacy_inbox(&self) -> bool {
-        let Ok(Response::Value(value)) = self.inbox_routes() else { return false };
-        let Ok(routes) = serde_json::from_str::<serde_json::Value>(&value) else { return false };
+        let Ok(Response::Value(value)) = self.inbox_routes() else {
+            return false;
+        };
+        let Ok(routes) = serde_json::from_str::<serde_json::Value>(&value) else {
+            return false;
+        };
         routes.get("workspace_v1").is_none()
             && serde_json::from_value::<remuda_core::workspace::inbox::InboxRoutes>(routes).is_ok()
     }

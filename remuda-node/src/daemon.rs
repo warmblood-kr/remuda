@@ -780,7 +780,8 @@ impl DaemonListenerControl {
                             InboxAccess::SessionInbox => operator.cluster_session_inbox(operation),
                         }
                     },
-                ).with_workspace(image.clone()),
+                )
+                .with_workspace(image.clone()),
                 peer_receiver: Some(Arc::new(move |envelope, source| {
                     image.peer_inbox(envelope, source)
                 })),
@@ -2761,7 +2762,8 @@ fn handle_request(
         }
         Request::LocalWorkspaceInboxV1(operation) => {
             let caller = caller_context(&stream, registry, accepted);
-            let response = crate::cluster::operator::workspace_inbox::local(image, caller, operation);
+            let response =
+                crate::cluster::operator::workspace_inbox::local(image, caller, operation);
             reply(&stream, &response)
         }
         Request::LocalOperatorInboxAt {
@@ -2777,7 +2779,12 @@ fn handle_request(
                         "workspace inbox requires the local operator",
                     ));
                 }
-                if nodes::load()?.is_some_and(|(local, _)| local.node_fp == destination) {
+                let local = nodes::load()?;
+                let is_local = match local {
+                    Some((local, _)) => local.node_fp == destination,
+                    None => destination == remuda_core::workspace::cluster_inbox::STANDALONE_INBOX,
+                };
+                if is_local {
                     if matches!(
                         operation,
                         remuda_core::workspace::inbox::InboxOp::SessionInbox { .. }

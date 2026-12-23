@@ -417,12 +417,18 @@ pub(in crate::cluster) fn workspace_inbox(
     serde_json::to_writer(&mut payload, operation)?;
     let exchange = |address, key: &[u8; 32], now| {
         let reply = workspace_exchange_with_timeout(
-            address, key, initiator_private, now, &payload, Duration::from_secs(10),
+            address,
+            key,
+            initiator_private,
+            now,
+            &payload,
+            Duration::from_secs(10),
         )?;
         match serde_json::from_slice(&reply).map_err(io::Error::other)? {
             PairedReply::Outcome(response) => Ok(response),
             PairedReply::HomeConnectionLost => Err(io::Error::new(
-                io::ErrorKind::NotConnected, "lost the connection to the mailbox gateway",
+                io::ErrorKind::NotConnected,
+                "lost the connection to the mailbox gateway",
             )),
         }
     };
@@ -436,7 +442,8 @@ pub(in crate::cluster) fn workspace_inbox(
             (gateway.address, &gateway.public_key)
         });
         exchange(address, key, now)
-    }).map(|(reply, _)| reply)
+    })
+    .map(|(reply, _)| reply)
 }
 
 pub(in crate::cluster) const CLIENT_WORKSPACE_DOCUMENT: &[u8] =

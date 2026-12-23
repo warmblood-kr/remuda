@@ -28,7 +28,9 @@ impl NativeInbox {
 impl Inbox for NativeInbox {
     fn workspace_inbox(&self, op: &WorkspaceInboxOp) -> io::Result<Response> {
         connection::local::request_with_timeout(
-            &self.0, &DaemonRequest::LocalWorkspaceInboxV1(op.clone()), Duration::from_secs(10),
+            &self.0,
+            &DaemonRequest::LocalWorkspaceInboxV1(op.clone()),
+            Duration::from_secs(10),
         )
     }
 

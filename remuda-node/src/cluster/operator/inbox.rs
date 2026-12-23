@@ -438,7 +438,11 @@ impl Home {
             return Ok(Response::error(crate::script::workspace_inbox::UNAVAILABLE));
         };
         super::workspace_inbox::paired(
-            image, key, is_owner.then_some(self), relay, serde_json::from_slice(payload)?,
+            image,
+            key,
+            is_owner.then_some(self),
+            relay,
+            serde_json::from_slice(payload)?,
         )
     }
 

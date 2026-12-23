@@ -1,9 +1,14 @@
 //! Inbox projections and authenticated service ports shared by workspace views.
 
+pub use remuda_core::workspace::cluster_inbox::{
+    HistoryCursor, HistoryDirection, WorkspaceInboxOp,
+};
 use remuda_core::{protocol::Response, workspace::inbox::InboxOp};
-pub use remuda_core::workspace::cluster_inbox::{HistoryCursor, HistoryDirection, WorkspaceInboxOp};
 use serde::{Deserialize, Serialize};
 use std::io;
+
+mod workspace;
+pub use workspace::{Coverage, WorkspaceHistory};
 
 pub use remuda_core::workspace::catalog::Selection;
 pub use remuda_core::workspace::inbox::{
@@ -18,7 +23,10 @@ pub trait Inbox: Send + Sync {
     /// Call the connected node's versioned workspace Inbox. Older client
     /// adapters may support the individual mailbox primitives only.
     fn workspace_inbox(&self, _: &WorkspaceInboxOp) -> io::Result<Response> {
-        Err(io::Error::new(io::ErrorKind::Unsupported, "workspace Inbox v1 unavailable"))
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "workspace Inbox v1 unavailable",
+        ))
     }
 
     fn supports_attachments(&self) -> bool {
@@ -203,6 +211,18 @@ pub struct TopicSummary {
 }
 
 impl TopicSummary {
+    fn bind_source(&mut self, source: &InboxSource) {
+        self.source = Some(source.clone());
+        for message in self
+            .root
+            .iter_mut()
+            .chain(&mut self.first_visible)
+            .chain(&mut self.reply_anchor)
+        {
+            message.source = Some(source.clone());
+        }
+    }
+
     pub fn matches(&self, message: &Message) -> bool {
         self.thread_id == message.thread_id && self.storage_node() == message.storage_node()
     }
@@ -268,7 +288,9 @@ impl Sender {
             return None;
         }
         let peer = match self.host.as_deref()? {
-            "local" => storage_node.map(str::to_owned),
+            "local" => storage_node
+                .filter(|node| *node != remuda_core::workspace::cluster_inbox::STANDALONE_INBOX)
+                .map(str::to_owned),
             qualified => {
                 let node = qualified
                     .strip_prefix("cluster:")
@@ -473,6 +495,19 @@ pub struct ScopedRequest {
 
 impl ScopedRequest {
     pub fn execute(&self, inbox: &dyn Inbox) -> Result<Reply, Failure> {
+        if let (InboxOp::ReplyAll { message_id, text }, Some(request_id)) =
+            (&self.operation, &self.request_id)
+        {
+            let operation = WorkspaceInboxOp::ReplyAll {
+                source: self.source.destination.clone(),
+                message_id: message_id.clone(),
+                text: text.clone(),
+                request_id: request_id.clone(),
+            };
+            if let Some(result) = workspace::reply_all(inbox, &self.request, &operation) {
+                return result;
+            }
+        }
         self.request.execute_at(
             inbox,
             &self.source,
@@ -840,15 +875,7 @@ impl Request {
                     message.source = Some(source.clone());
                 }
                 for topic in &mut page.topics {
-                    topic.source = Some(source.clone());
-                    for message in topic
-                        .root
-                        .iter_mut()
-                        .chain(&mut topic.first_visible)
-                        .chain(&mut topic.reply_anchor)
-                    {
-                        message.source = Some(source.clone());
-                    }
+                    topic.bind_source(source);
                 }
             }
             Reply::Opened(message) => message.source = Some(source.clone()),
@@ -1357,3 +1384,6 @@ mod tests {
         assert_eq!(legacy.newest_seq, None);
     }
 }
+
+#[cfg(test)]
+mod workspace_tests;
