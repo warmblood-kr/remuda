@@ -229,6 +229,36 @@ impl Drop for TuiPty {
 
 #[cfg(unix)]
 #[test]
+fn cluster_tui_observes_attention_on_the_live_terminal_session() {
+    let mut daemon = PrivateDaemon::start();
+    daemon.wait_ready();
+    let response = remuda::connection::local::request(
+        &daemon.path(),
+        &Request::New {
+            name: Some("approval-work".into()),
+            command: vec![
+                "sh".into(),
+                "-c".into(),
+                format!(
+                    "'{}' -s cluster-tree -e \"assert(remuda._workspace_attention('permission'))\" && printf APPROVAL_PTY && sleep 30",
+                    env!("CARGO_BIN_EXE_remuda")
+                ),
+            ],
+            size: Size::new(80, 24),
+            cwd: None,
+            env: None,
+        },
+    )
+    .unwrap();
+    assert!(matches!(response, Response::Value(name) if name == "approval-work"));
+    let tui = TuiPty::start(&daemon.runtime);
+    tui.wait_for("APPROVAL_PTY", Duration::from_secs(6));
+    let frame = tui.wait_for("Approval needed", Duration::from_secs(6));
+    assert!(frame.contains("approval-work"), "{frame}");
+}
+
+#[cfg(unix)]
+#[test]
 fn conversation_switches_inside_the_live_cluster_workspace() {
     use std::io::Write;
 
