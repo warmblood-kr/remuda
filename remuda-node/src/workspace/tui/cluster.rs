@@ -927,13 +927,22 @@ impl ClusterUi {
 
     fn conversation_key(&self, key: crossterm::event::KeyEvent) -> bool {
         use crossterm::event::{KeyCode, KeyEventKind};
+        key.kind == KeyEventKind::Press
+            && key.code == KeyCode::F(7)
+            && key.modifiers.is_empty()
+            && self.chat_key_available(key)
+    }
+
+    fn overview_available(&self) -> bool {
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        self.chat_key_available(KeyEvent::new(KeyCode::F(8), KeyModifiers::NONE))
+    }
+
+    fn chat_key_available(&self, key: crossterm::event::KeyEvent) -> bool {
         self.inbox_available
             && self.ended.is_none()
             && DocumentPreview::terminal_navigation(self)
             && self.drive.as_ref().is_none_or(|sidebar| !sidebar.visible)
-            && key.kind == KeyEventKind::Press
-            && key.code == KeyCode::F(7)
-            && key.modifiers.is_empty()
             && self.keymap.resolve("cluster.tree", key).is_none()
             && self.keymap.resolve("cluster.runtime", key).is_none()
     }
@@ -3504,6 +3513,11 @@ impl ClusterUi {
         } else {
             hint
         };
+        let hint = if self.overview_available() {
+            format!("F8 Chat · {hint}")
+        } else {
+            hint
+        };
         let drive_key = KeyEvent::new(KeyCode::Char('d'), KeyModifiers::NONE);
         if self.drive.as_ref().is_some_and(|sidebar| !sidebar.visible)
             && self.keymap.resolve("cluster.tree", drive_key).is_none()
@@ -5991,6 +6005,19 @@ fn handle_link_mouse(
         _ => {}
     }
 }
+fn record_visible_document(
+    documents: &tui_documents::Subscription,
+    layout: Option<PreviewLayout>,
+    preview: &mut Option<DocumentPreview>,
+    rows: u16,
+) {
+    if let (Some(PreviewLayout::Split { .. } | PreviewLayout::Document { .. }), Some(preview)) =
+        (layout, preview)
+    {
+        documents.presented(&mut preview.presentation, rows.saturating_sub(1));
+    }
+}
+
 #[allow(
     clippy::too_many_lines,
     reason = "one event loop owns terminal focus, previews, and input routing"
@@ -6037,7 +6064,9 @@ fn run_loop(
     ui.file_link_hits = true;
     let document_connection = endpoint.documents();
     ui.drive = Some(drive::Sidebar::new(document_connection.clone()));
-    let conversations = conversation::Conversations::new(endpoint.inbox());
+    let inbox = endpoint.inbox();
+    let mut overview = super::overview::Overview::new(inbox.clone());
+    let conversations = conversation::Conversations::new(inbox);
     ui.inbox_available = conversations.is_available();
     let session_open_policy =
         crate::workspace::presentation_policy::Policy::from_variable("REMUDA_TUI_SESSION_OPEN_LUA");
@@ -6078,6 +6107,7 @@ fn run_loop(
             ui.apply_remote_replies(port, clock.now());
         }
         let showing_chat = chat.sync_target(&ui);
+        let covering_terminal = showing_chat || overview.active();
         runtime.paste_capture.set(
             showing_chat
                 || ui.remote_keys_mode.is_some()
@@ -6101,7 +6131,7 @@ fn run_loop(
         chat.review.poll(&mut chat.conversations, cols);
         sync_terminal_preview(
             &ui,
-            showing_chat,
+            covering_terminal,
             documents,
             &mut file_preview,
             &mut previous,
@@ -6112,13 +6142,13 @@ fn run_loop(
         let layout = file_preview
             .as_ref()
             .map(|preview| preview.layout(&ui, cols, clock.now()));
-        let resize = match layout {
-            Some(layout) => layout
+        let resize = match (covering_terminal, layout) {
+            (true, _) => None,
+            (false, Some(layout)) => layout
                 .terminal_cols(cols)
                 .map(|cols| (cols, rows.saturating_sub(1).max(1))),
-            None => Some((cols, rows)),
+            (false, None) => Some((cols, rows)),
         };
-        let resize = if showing_chat { None } else { resize };
         if let Some((cols, rows)) = resize {
             resize_active_pane(
                 &mut ui,
@@ -6131,7 +6161,9 @@ fn run_loop(
         }
         let captured = resize.and_then(|_| capture_local_pane(&mut ui, endpoint, clock));
         let body = captured.unwrap_or_default();
-        let frame = if showing_chat {
+        let frame = if let Some(frame) = overview.frame(cols, rows) {
+            frame
+        } else if showing_chat {
             chat.render(&ui, cols, rows, now)
         } else {
             match (layout, &mut file_preview) {
@@ -6143,7 +6175,7 @@ fn run_loop(
         };
         let mut next = vt100::Parser::new(rows, cols, 0);
         next.process(format!("\x1b[H\x1b[2J{}", terminal_frame(&frame)).as_bytes());
-        let links_active = !showing_chat
+        let links_active = !covering_terminal
             && file_preview.is_none()
             && matches!(ui.remote_active, Some(RemoteSelection::Session { .. }))
             && (0..rows).any(|row| {
@@ -6163,13 +6195,12 @@ fn run_loop(
             // Anything another writer left in stdout's buffer goes first.
             io::stdout().flush()?;
             write_frame(&mut frames, &output)?;
-            if let (
-                Some(PreviewLayout::Split { .. } | PreviewLayout::Document { .. }),
-                Some(preview),
-            ) = (layout.filter(|_| !showing_chat), &mut file_preview)
-            {
-                documents.presented(&mut preview.presentation, rows.saturating_sub(1));
-            }
+            record_visible_document(
+                documents,
+                layout.filter(|_| !covering_terminal),
+                &mut file_preview,
+                rows,
+            );
         }
         previous = Some(next);
         ui.send_close_pending_via(endpoint, port(&mut remote_calls), clock.now());
@@ -6180,13 +6211,18 @@ fn run_loop(
             crossterm::event::poll,
             wake,
             seen,
-            ui.input_wait(Instant::now()).min(if showing_chat {
+            ui.input_wait(Instant::now()).min(if covering_terminal {
                 Duration::from_millis(60)
             } else {
                 INPUT_WAIT
             }),
         )? {
             let event = crossterm::event::read()?;
+            if overview.handle(&event, || {
+                !showing_chat && file_preview.is_none() && ui.overview_available()
+            }) {
+                continue;
+            }
             let effect = if showing_chat {
                 chat.input(
                     &mut ui,

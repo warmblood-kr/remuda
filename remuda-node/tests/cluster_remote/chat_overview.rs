@@ -1,0 +1,116 @@
+use super::*;
+
+fn operator_node(label: &str) -> Node {
+    Node::start_with_env(
+        label,
+        vec![(
+            "REMUDA_BUTLER_OPERATOR_MAILBOX_ID".into(),
+            INBOX_TEST_OWNER.into(),
+        )],
+    )
+}
+
+fn inbox_seed(node: &Node, label: &str, count: u8, read: bool) {
+    let script = format!(
+        r#"
+        local db = assert(remuda._butler_simple_inbox).db
+        local owner = {INBOX_TEST_OWNER:?}
+        local storage = remuda._butler_mail.storage_key(owner)
+        local agent = assert(remuda._butler_bus.agents.butler)
+        for i = 1, {count} do
+          local id = string.format('01ARZ3NDEKTSV4RRFFQ69G5F%02d', i)
+          local envelope = remuda.json.encode({{
+            id = id, created_at = '2026-12-23T01:00:00Z', subject = 'Fixture Chat',
+            read_receipt = true, from = {{id=agent.id, alias='butler', kind='agent',
+              host='local', session=agent.session_name, instance_id=agent.instance_id}},
+            to = {{{{id=owner, kind='operator', alias='operator', host='local'}}}},
+          }})
+          assert(db:exec([[INSERT INTO simple_inbox (recipient, message_id, envelope, body, delivery, is_read)
+            VALUES (?, ?, ?, ?, '{{}}', ?)]], {{storage, id, envelope, {label:?} .. '-' .. i, {read}}}))
+        end
+    "#,
+        read = u8::from(read)
+    );
+    eval_node(node, &script);
+}
+
+fn sqlite_state(node: &Node) -> String {
+    eval_node(
+        node,
+        r#"
+      local db = assert(remuda._butler_simple_inbox).db
+      local rows = assert(db:query('SELECT recipient, message_id, is_read FROM simple_inbox ORDER BY seq'))
+      local receipts = assert(db:query('SELECT count(*) AS count FROM read_receipt_intents'))
+      return remuda.json.encode({rows=rows, receipts=receipts[1].count})
+    "#,
+    )
+}
+
+fn overview_tui(node: &Node, target: Option<&str>) -> RemoteTui {
+    if let Some(binary) = std::env::var_os("REMUDA_TEST_OVERVIEW_TUI") {
+        let mut command = portable_pty::CommandBuilder::new(binary);
+        command.args(["--workspace-entry-v1", "cluster", &node.name]);
+        command.arg(remuda::daemon::socket_path_in(&node.runtime, &node.name));
+        command.args(target);
+        command.env("REMUDA_WORKSPACE_CLI", &node.binary);
+        command.env("HOME", node.root.join("home"));
+        command.env("XDG_CONFIG_HOME", node.root.join("config"));
+        command.env("XDG_DATA_HOME", node.root.join("data"));
+        command.env("XDG_STATE_HOME", &node.state);
+        command.env("REMUDA_RUNTIME_DIR", &node.runtime);
+        RemoteTui::spawn(command, 110, 26)
+    } else {
+        RemoteTui::start_at_size(node, target, 110, 26)
+    }
+}
+
+#[test]
+#[ignore = "requires the real Butler mod in REMUDA_BUTLER_MAIL_TEST_REPO"]
+fn chat_overview_preserves_unread_receipts_and_selected_session() {
+    let repo = PathBuf::from(std::env::var_os("REMUDA_BUTLER_MAIL_TEST_REPO").unwrap());
+    let home = operator_node("chat-home");
+    let mut peer = operator_node("chat-peer");
+    admit_pair(&home, &peer);
+    let listener = Listener::start(&peer);
+    point_client_at(&home, &peer, &listener);
+    boot_paired_inline_butler(&home, &repo, "sleep 90");
+    boot_paired_inline_butler(&peer, &repo, "sleep 90");
+    inbox_seed(&home, "HOME_UNREAD", 1, false);
+    inbox_seed(&peer, "PEER_READ", 11, true);
+    let before = [sqlite_state(&home), sqlite_state(&peer)];
+    let peer_id = peer.fingerprint();
+    let label = remuda::cluster::membership::addressing::node_label(&peer_id);
+    let target = format!("{label}/butler");
+    let mut tui = overview_tui(&home, Some(&target));
+    let timeout = Duration::from_secs(12);
+    tui.wait_for("Remuda >", timeout);
+    tui.writer.write_all(b"\x1c").unwrap();
+    tui.wait_for("F8 Chat", timeout);
+    tui.writer.write_all(b"\x1b[19~").unwrap();
+    tui.wait_for("PEER_READ-11", timeout);
+    tui.wait_for("HOME_UNREAD-1", timeout);
+    tui.writer.write_all(b"\x1b[6~").unwrap();
+    wait_for("peer's older page", timeout, || {
+        tui.screen_text()
+            .lines()
+            .any(|line| line.trim_end().ends_with("PEER_READ-1"))
+    });
+    tui.writer.write_all(b"u").unwrap();
+    tui.wait_for("Chat · Unread", timeout);
+    assert!(tui.screen_text().contains("HOME_UNREAD-1"));
+    assert!(!tui.screen_text().contains("PEER_READ"));
+    tui.writer.write_all(b"\x1b").unwrap();
+    tui.wait_for("F7 conversation", timeout);
+    assert_eq!([sqlite_state(&home), sqlite_state(&peer)], before);
+    tui.writer.write_all(b"\x1b[18~").unwrap();
+    tui.wait_for(&format!("Conversation · butler · {label}"), timeout);
+    tui.writer.write_all(b"\x1b[18~").unwrap();
+    peer.stop_daemon();
+    tui.writer.write_all(b"\x1b[19~").unwrap();
+    tui.wait_for("Partial Inbox results", timeout);
+    assert!(tui.screen_text().contains("HOME_UNREAD-1"));
+    assert!(tui
+        .screen_text()
+        .contains(&format!("{label} · unavailable")));
+    assert_eq!(sqlite_state(&home), before[0]);
+}
