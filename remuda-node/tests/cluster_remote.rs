@@ -9532,14 +9532,20 @@ fn cluster_tui_displays_a_peer_document_and_returns_a_receipt() {
         "published body never reached the TUI:\n{}",
         tui.screen_text()
     );
-    assert!(wait_for_marker(
-        || fs::read(&receipt)
-            .ok()
-            .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
-            .is_some_and(|receipt| receipt["status"] == "displayed"),
-        Duration::from_secs(4),
-        Duration::from_millis(50),
-    ));
+    assert!(
+        wait_for_marker(
+            || fs::read(&receipt)
+                .ok()
+                .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+                .is_some_and(|receipt| receipt["status"] == "displayed"),
+            // Workspace publication keeps its five-second late-subscriber window
+            // open even after the first TUI has drawn and confirmed the document.
+            Duration::from_secs(8),
+            Duration::from_millis(50),
+        ),
+        "publisher receipt: {:?}",
+        fs::read_to_string(&receipt)
+    );
 }
 
 #[test]
