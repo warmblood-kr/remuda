@@ -153,6 +153,20 @@ fn approved(request: &WorkspaceInboxOp, sources: &[String], calls: &[Call]) -> b
                         && text == planned_text
                         && Some(request_id) == call.request_id.as_ref()
                 }
+                (
+                    WorkspaceInboxOp::Scoped {
+                        source,
+                        operation,
+                        request_id,
+                    },
+                    planned,
+                ) => {
+                    source.as_deref() == Some(&call.source)
+                        && WorkspaceInboxOp::allows_scoped(operation)
+                        && operation == planned
+                        && request_id == &call.request_id
+                        && (!operation.is_write() || request_id.is_some())
+                }
                 _ => false,
             }
     })
@@ -160,7 +174,7 @@ fn approved(request: &WorkspaceInboxOp, sources: &[String], calls: &[Call]) -> b
 
 fn execute(
     image: &Image,
-    request: WorkspaceInboxOp,
+    mut request: WorkspaceInboxOp,
     mut sources: Vec<String>,
     default_home: Option<&str>,
     dispatch: impl Fn(&Call) -> io::Result<Response> + Sync,
@@ -171,6 +185,21 @@ fn execute(
     } = &request
     {
         sources.retain(|source| only.contains(source));
+    }
+    if let WorkspaceInboxOp::Scoped {
+        source,
+        operation,
+        request_id,
+    } = &mut request
+    {
+        if !WorkspaceInboxOp::allows_scoped(operation)
+            || (operation.is_write() && request_id.is_none())
+        {
+            return Response::error("unsupported scoped Inbox operation");
+        }
+        if source.is_none() {
+            *source = default_home.map(str::to_owned);
+        }
     }
     let args = json!(request);
     let scope = json!(sources);
@@ -184,11 +213,12 @@ fn execute(
         Err(error) => return Response::error(error),
     };
     let write = request.is_write();
-    let outcomes = dispatch_calls(&calls, write, dispatch);
+    let overview = matches!(request, WorkspaceInboxOp::History { .. });
+    let outcomes = dispatch_calls(&calls, write, overview, dispatch);
     let result =
         image.workspace_inbox_step(Step::Finish(args, json!(calls), json!(outcomes), scope));
     match result {
-        Ok(value) if !write => match serde_json::from_str::<Value>(&value) {
+        Ok(value) if overview => match serde_json::from_str::<Value>(&value) {
             Ok(mut page) if page.is_object() => {
                 page["default_home"] = json!(default_home);
                 Response::Value(page.to_string())
@@ -204,6 +234,7 @@ fn execute(
 fn dispatch_calls(
     calls: &[Call],
     write: bool,
+    overview: bool,
     dispatch: impl Fn(&Call) -> io::Result<Response> + Sync,
 ) -> Vec<Value> {
     let mut remaining = PAGE_BUDGET;
@@ -230,13 +261,18 @@ fn dispatch_calls(
         outcomes.extend(
             results
                 .into_iter()
-                .map(|result| encode_outcome(result, write, &mut remaining)),
+                .map(|result| encode_outcome(result, write, overview, &mut remaining)),
         );
     }
     outcomes
 }
 
-fn encode_outcome(result: io::Result<Response>, write: bool, remaining: &mut usize) -> Value {
+fn encode_outcome(
+    result: io::Result<Response>,
+    write: bool,
+    overview: bool,
+    remaining: &mut usize,
+) -> Value {
     match result {
         Ok(Response::Value(value)) if value.len() <= *remaining => {
             *remaining -= value.len();
@@ -247,7 +283,7 @@ fn encode_outcome(result: io::Result<Response>, write: bool, remaining: &mut usi
             }
         }
         Ok(Response::Error(reason)) if write && reason == DENIED => json!({"status":"uncertain"}),
-        Ok(Response::Error(reason)) if write => json!({"status":"rejected", "reason":reason}),
+        Ok(Response::Error(reason)) if !overview => json!({"status":"rejected", "reason":reason}),
         Ok(Response::Error(message)) => {
             let failure = remuda_client_core::inbox::Failure {
                 message,

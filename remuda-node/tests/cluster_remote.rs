@@ -5471,13 +5471,23 @@ fn exercise_group_butler_thread(topic_peer: Option<GroupTopicPeer>) {
         text: "Original group message".into(),
         subject: Some("Group on two nodes".into()),
     };
-    let original =
-        group_inbox_value(paired.request_at(&home_id, submission.clone(), Some("initial-group")));
-    assert_eq!(
-        original,
-        group_inbox_value(native.request_at(&home_id, submission, Some("initial-group")))
-    );
-    let root = original["message_id"].as_str().unwrap();
+    use remuda::workspace::inbox::{InboxSource, Reply, Request as MailRequest};
+    let prepared = MailRequest::Group(submission.clone())
+        .scoped_with_request_id(
+            InboxSource::local(home_id.clone()),
+            None,
+            "initial-group".into(),
+        )
+        .unwrap_or_else(|failure| panic!("{}", failure.message));
+    let Reply::Sent { message_id, .. } = prepared
+        .execute(&paired)
+        .unwrap_or_else(|failure| panic!("{}", failure.message))
+    else {
+        panic!("the scoped group send did not acknowledge a message")
+    };
+    let replay = group_inbox_value(native.request_at(&home_id, submission, Some("initial-group")));
+    assert_eq!(replay["message_id"], message_id);
+    let root = message_id.as_str();
     wait_for(
         "both recipients hold the root",
         Duration::from_secs(15),
