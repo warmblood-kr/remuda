@@ -39,7 +39,9 @@ pub(crate) fn apply(lua: &Lua, candidate_id: &str) -> mlua::Result<String> {
     ready.call::<()>(NAME)?;
     let swap = ready_to_exchange(&storage, &choice).map_err(mlua::Error::runtime)?;
     swap.exchange().map_err(mlua::Error::external)?;
-    if let Err(error) = super::super::execute_package(lua, NAME, true, false) {
+    if let Err(error) =
+        super::super::execute_package(lua, NAME, true, super::super::Activation::Start)
+    {
         return Err(match swap.exchange() {
             Ok(()) => error,
             Err(rollback) => mlua::Error::runtime(format!(
