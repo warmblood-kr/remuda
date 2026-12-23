@@ -447,6 +447,8 @@ has the ruling and the ceilings.
 
 ## Architecture
 
+See the [component inventory](component-inventory.md) for current runtime responsibilities and source entry points.
+
 The target architecture groups sessions, workspaces, document delivery, Drive,
 and cluster access by responsibility. GUI and TUI already share workspace
 contracts. Some connection and rendering paths remain platform-specific, and
