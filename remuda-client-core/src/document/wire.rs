@@ -61,6 +61,16 @@ impl Reply {
     }
 }
 
+/// Discover the workspace's document sources through the current connection.
+pub fn peers(
+    send: impl FnOnce(WorkspaceDocumentOp) -> io::Result<Reply>,
+) -> io::Result<Vec<String>> {
+    match send(WorkspaceDocumentOp::Peers)? {
+        Reply::WorkspacePeers(peers) => Ok(peers),
+        _ => Err(io::Error::other("workspace document peers unavailable")),
+    }
+}
+
 pub fn poll(
     instance: &str,
     send: impl FnOnce(WorkspaceDocumentOp) -> io::Result<Reply>,

@@ -335,6 +335,14 @@ impl DocumentSource for TerminalDocuments {
         wire::poll(instance, |operation| self.workspace(operation))
     }
 
+    fn poll_excluding(
+        &self,
+        instance: &str,
+        in_flight: &[DocumentRequest],
+    ) -> io::Result<Option<DocumentRequest>> {
+        wire::poll_excluding(instance, in_flight, |operation| self.workspace(operation))
+    }
+
     fn finish(&self, instance: &str, receipt: Receipt) -> io::Result<()> {
         wire::finish(instance, receipt, |operation| self.workspace(operation))
     }
@@ -365,10 +373,7 @@ impl DocumentSource for TerminalDocuments {
         if !self.discover_peers.load(Ordering::Acquire) {
             return Ok(Vec::new());
         }
-        match self.workspace(WorkspaceDocumentOp::Peers)? {
-            Reply::WorkspacePeers(peers) => Ok(peers),
-            _ => Err(io::Error::other("workspace document peers unavailable")),
-        }
+        remuda_client_core::document::wire::peers(|operation| self.workspace(operation))
     }
 
     fn peer(&self, fingerprint: String) -> Option<Self> {
