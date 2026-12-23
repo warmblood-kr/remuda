@@ -448,6 +448,22 @@ impl Ui {
         action
     }
 
+    fn overview_available(&self) -> bool {
+        self.inbox_available
+            && self.focus == Focus::List
+            && self.mode == Mode::Browse
+            && self.daemon_gone.is_none()
+            && !self.visual
+            && !self.permissions_open()
+            && self
+                .keymap
+                .resolve(
+                    crate::terminal::keybindings::LIST_CONTEXT,
+                    KeyEvent::new(KeyCode::F(8), KeyModifiers::NONE),
+                )
+                .is_none()
+    }
+
     fn cluster_entry_key(&self, key: KeyEvent) -> bool {
         self.cluster_browser
             && !self.visual
@@ -3044,6 +3060,11 @@ fn footer(ui: &Ui, server: &str, cut: bool, preview_w: u16, cols: u16) -> String
     } else {
         status
     };
+    let status = if ui.overview_available() {
+        format!("F8 Chat · {status}")
+    } else {
+        status
+    };
     let status = match ui.attention_label() {
         Some(label) => format!("{label} · {status}"),
         None => status,
@@ -3902,6 +3923,46 @@ fn input_tick(focus: Focus) -> Duration {
     }
 }
 
+fn remote_action_refusal<K>(
+    ui: &Ui,
+    cols: u16,
+    action: &Action,
+    held: &Option<(String, K)>,
+) -> Option<&'static str> {
+    let target = match action {
+        Action::Focus(name)
+        | Action::Kill { name, .. }
+        | Action::SendLine { name, .. }
+        | Action::Copy(name)
+        | Action::CopySelection(name) => Some(name.as_str()),
+        Action::Type(_) | Action::Paste => held.as_ref().map(|(name, _)| name.as_str()),
+        _ => None,
+    };
+    let name = target?;
+    let (width, _) = ui_layout(ui, cols);
+    let label = safe_session_label(name);
+    let displayed = fit_session_row(&label, width);
+    let ambiguous = ui
+        .sessions
+        .iter()
+        .filter(|session| session.name == name)
+        .count()
+        != 1
+        || ui.sessions.iter().any(|session| {
+            session.name != name
+                && fit_session_row(&safe_session_label(&session.name), width) == displayed
+        });
+    if ambiguous || !remuda_core::workspace::session_view::fitted_row_shows_name(&displayed, &label)
+    {
+        return Some(if ambiguous {
+            "session names have identical display labels; action refused"
+        } else {
+            "session name is not fully visible; widen the list before sending input"
+        });
+    }
+    None
+}
+
 #[allow(clippy::too_many_lines)]
 fn run_node_port<P: SessionPort + ?Sized>(
     endpoint: NodeEndpoint<'_>,
@@ -3941,7 +4002,9 @@ fn run_node_port<P: SessionPort + ?Sized>(
     let mut review = super::cluster::ReviewPane::new();
     let file_loading = Arc::new(AtomicBool::new(false));
     let mut chat_cadence = RefreshCadence::immediate();
-    let mut conversations = conversation::Conversations::new(endpoint.inbox(remote.is_none()));
+    let inbox = endpoint.inbox(remote.is_none());
+    let mut overview = super::overview::Overview::new(inbox.clone());
+    let mut conversations = conversation::Conversations::new(inbox);
     ui.inbox_available = conversations.is_available();
     let mut painted = String::new();
     let mut documents = documents.map(HerdDocuments::new);
@@ -3970,6 +4033,7 @@ fn run_node_port<P: SessionPort + ?Sized>(
     let (mut cols, mut rows) = (80u16, 24u16);
 
     loop {
+        let showing_overview = overview.paint(&mut painted)?;
         if conversations.active().is_some() {
             refresh_conversation(
                 path,
@@ -3981,11 +4045,12 @@ fn run_node_port<P: SessionPort + ?Sized>(
                 &mut review,
             )?;
             force_refresh = true;
-        } else {
+        } else if !showing_overview {
             force_refresh |= poll_herd_documents(&mut documents, &ui, held.is_none(), &mut painted);
         }
         let tick = input_tick(ui.focus);
-        if conversations.active().is_none()
+        if !overview.active()
+            && conversations.active().is_none()
             && refresh_cadence.take(Instant::now(), tick, force_refresh)
         {
             force_refresh = false;
@@ -4037,15 +4102,20 @@ fn run_node_port<P: SessionPort + ?Sized>(
             force_refresh = true;
         }
 
-        if !crossterm::event::poll(
-            conversations
-                .active()
-                .map_or(tick, |_| Duration::from_millis(60)),
-        )? {
+        let input_wait = if overview.active() || conversations.active().is_some() {
+            Duration::from_millis(60)
+        } else {
+            tick
+        };
+        if !crossterm::event::poll(input_wait)? {
             continue;
         }
         selection_moved = false;
         let event = crossterm::event::read()?;
+        if showing_overview && overview.handle(&event, || false) {
+            force_refresh = true;
+            continue;
+        }
         if conversations.active().is_some() {
             if conversation_input(
                 endpoint,
@@ -4065,6 +4135,9 @@ fn run_node_port<P: SessionPort + ?Sized>(
             .is_some_and(|documents| documents.event(&event, rows.saturating_sub(1), &mut painted))
         {
             force_refresh = true;
+            continue;
+        }
+        if overview.handle(&event, || ui.overview_available()) {
             continue;
         }
         let action = match event {
@@ -4105,49 +4178,15 @@ fn run_node_port<P: SessionPort + ?Sized>(
             }
             _ => continue,
         };
-        if path.remote_node().is_some() {
-            let target = match &action {
-                Action::Focus(name)
-                | Action::Kill { name, .. }
-                | Action::SendLine { name, .. }
-                | Action::Copy(name)
-                | Action::CopySelection(name) => Some(name.as_str()),
-                Action::Type(_) | Action::Paste => held.as_ref().map(|(name, _)| name.as_str()),
-                _ => None,
-            };
-            if let Some(name) = target {
-                let (width, _) = ui_layout(&ui, cols);
-                let label = safe_session_label(name);
-                let displayed = fit_session_row(&label, width);
-                let ambiguous = ui
-                    .sessions
-                    .iter()
-                    .filter(|session| session.name == name)
-                    .count()
-                    != 1
-                    || ui.sessions.iter().any(|session| {
-                        session.name != name
-                            && fit_session_row(&safe_session_label(&session.name), width)
-                                == displayed
-                    });
-                if ambiguous
-                    || !remuda_core::workspace::session_view::fitted_row_shows_name(
-                        &fit_session_row(&label, width),
-                        &label,
-                    )
-                {
-                    held = None;
-                    ui.focus = Focus::List;
-                    ui.notice = Some(if ambiguous {
-                        "session names have identical display labels; action refused".into()
-                    } else {
-                        "session name is not fully visible; widen the list before sending input"
-                            .into()
-                    });
-                    force_refresh = true;
-                    continue;
-                }
-            }
+        if let Some(reason) = path
+            .remote_node()
+            .and_then(|_| remote_action_refusal(&ui, cols, &action, &held))
+        {
+            held = None;
+            ui.focus = Focus::List;
+            ui.notice = Some(reason.into());
+            force_refresh = true;
+            continue;
         }
         if !ui.catalog_writes_allowed()
             && matches!(

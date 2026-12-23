@@ -822,7 +822,7 @@ impl Conversation {
     }
 }
 
-fn plain_row(text: &str, width: usize) -> String {
+pub(super) fn plain_row(text: &str, width: usize) -> String {
     plain_lines(text, width)
         .into_iter()
         .next()

@@ -11105,3 +11105,6 @@ fn workspace_schedules_follow_the_selected_node_with_same_aliases() {
     config(&home, grant("01JE0000000000000000000000"));
     assert_inbox_access_denied(&paired, &destination, &list);
 }
+
+#[path = "cluster_remote/chat_overview.rs"]
+mod chat_overview;
