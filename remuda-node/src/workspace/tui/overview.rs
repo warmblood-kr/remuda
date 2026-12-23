@@ -1,11 +1,11 @@
-//! Read-only Chat over the connected daemon's shared Inbox History.
+//! Chat over the connected daemon's shared Inbox History.
 
-use super::conversation::plain_row;
+use super::conversation::{plain_lines, plain_row};
 use crate::cluster::membership::addressing::node_label;
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind};
 use remuda_client_core::inbox::{
-    topics, Coverage, HistoryCursor, HistoryDirection, Inbox, Page, WorkspaceHistory,
-    WorkspaceInboxOp,
+    topics, Coverage, Failure, HistoryCursor, HistoryDirection, Inbox, InboxSource, Page, Reply,
+    Request, WorkspaceHistory, WorkspaceInboxOp,
 };
 use std::{
     collections::BTreeMap,
@@ -21,6 +21,8 @@ pub(super) struct Overview {
     inbox: Option<Arc<dyn Inbox>>,
     view: Option<View>,
     job: Option<Job>,
+    thread: Option<Thread>,
+    thread_job: Option<mpsc::Receiver<Result<Page, Failure>>>,
 }
 
 struct Job {
@@ -46,11 +48,25 @@ struct View {
     error: Option<String>,
     unread: bool,
     offset: usize,
+    selected: usize,
 }
 
 struct Row {
     text: String,
     unread: bool,
+    target: Option<ThreadTarget>,
+}
+
+#[derive(Clone)]
+struct ThreadTarget {
+    source: InboxSource,
+    id: String,
+}
+
+struct Thread {
+    target: ThreadTarget,
+    result: Option<Result<Page, Failure>>,
+    offset: usize,
 }
 
 impl Overview {
@@ -59,6 +75,8 @@ impl Overview {
             inbox,
             view: None,
             job: None,
+            thread: None,
+            thread_job: None,
         }
     }
 
@@ -70,10 +88,45 @@ impl Overview {
         self.view = Some(View::recent());
     }
 
+    fn start_thread(&mut self) {
+        let target = self
+            .view
+            .as_ref()
+            .and_then(|view| view.visible().nth(view.selected)?.target.clone());
+        let (Some(inbox), Some(target)) = (&self.inbox, target) else {
+            return;
+        };
+        let inbox = Arc::clone(inbox);
+        let (sender, receiver) = mpsc::sync_channel(1);
+        let request = target.clone();
+        std::thread::spawn(move || {
+            let _ = sender.send(request.open(inbox.as_ref()));
+        });
+        self.thread_job = Some(receiver);
+        self.thread = Some(Thread {
+            target,
+            result: None,
+            offset: 0,
+        });
+    }
+
     fn event(&mut self, event: &Event) {
         let Event::Key(key) = event else { return };
         let Some(view) = &mut self.view else { return };
         if key.kind != KeyEventKind::Press || !key.modifiers.is_empty() {
+            return;
+        }
+        if let Some(thread) = &mut self.thread {
+            match key.code {
+                KeyCode::Esc => self.thread = None,
+                KeyCode::F(8) => {
+                    self.thread = None;
+                    self.view = None;
+                }
+                KeyCode::Up => thread.offset = thread.offset.saturating_sub(1),
+                KeyCode::Down => thread.offset = thread.offset.saturating_add(1),
+                _ => {}
+            }
             return;
         }
         match key.code {
@@ -86,9 +139,13 @@ impl Overview {
             KeyCode::Char('u') => {
                 view.unread = !view.unread;
                 view.offset = 0;
+                view.selected = 0;
             }
-            KeyCode::Up => view.offset = view.offset.saturating_sub(1),
-            KeyCode::Down => view.offset = view.offset.saturating_add(1),
+            KeyCode::Up => view.selected = view.selected.saturating_sub(1),
+            KeyCode::Down => view.selected = view.selected.saturating_add(1),
+            KeyCode::Enter if self.job.is_none() && self.thread_job.is_none() => {
+                self.start_thread();
+            }
             KeyCode::Char('r') if self.job.is_none() => {
                 if let Some(retry) = view.retry.take().or_else(|| view.retry_sources()) {
                     view.next = Some(retry);
@@ -140,6 +197,7 @@ impl Overview {
     }
 
     fn poll(&mut self) {
+        self.poll_thread();
         if let Some(job) = &self.job {
             let result = match job.answer.try_recv() {
                 Ok(result) => result,
@@ -159,7 +217,7 @@ impl Overview {
                 }
             }
         }
-        if let Some(view) = &mut self.view {
+        if let Some(view) = self.view.as_mut().filter(|_| self.thread.is_none()) {
             if let (Some(inbox), Some(read)) = (&self.inbox, view.next.take()) {
                 let inbox = Arc::clone(inbox);
                 let request = WorkspaceInboxOp::History {
@@ -181,10 +239,96 @@ impl Overview {
         }
     }
 
+    fn poll_thread(&mut self) {
+        let Some(job) = &self.thread_job else { return };
+        let result = match job.try_recv() {
+            Ok(result) => result,
+            Err(mpsc::TryRecvError::Empty) => return,
+            Err(mpsc::TryRecvError::Disconnected) => Err(Failure {
+                message: "Inbox worker stopped".into(),
+                uncertain: true,
+            }),
+        };
+        self.thread_job = None;
+        if let Some(thread) = &mut self.thread {
+            if let (Ok(page), Some(view)) = (&result, &mut self.view) {
+                view.confirm_read(&thread.target, page);
+            }
+            thread.result = Some(result);
+        }
+    }
+
     pub(super) fn frame(&mut self, cols: u16, rows: u16) -> Option<String> {
         self.poll();
+        if let Some(thread) = &mut self.thread {
+            return Some(thread.frame(cols.into(), rows.into()));
+        }
         let view = self.view.as_mut()?;
         Some(view.frame(cols, rows, self.job.is_some()))
+    }
+}
+
+impl ThreadTarget {
+    fn open(&self, inbox: &dyn Inbox) -> Result<Page, Failure> {
+        // Same request as Browser's recent overview thread. Older and newer
+        // list navigation never reaches this route.
+        let request = Request::History {
+            thread_id: Some(self.id.clone()),
+            before_seq: None,
+            after_seq: None,
+        };
+        match request.read_at(inbox, &self.source, None)? {
+            Reply::Page(page)
+                if page
+                    .messages
+                    .iter()
+                    .all(|message| message.thread_id == self.id) =>
+            {
+                Ok(page)
+            }
+            _ => Err(Failure {
+                message: "Unexpected thread response".into(),
+                uncertain: true,
+            }),
+        }
+    }
+}
+
+impl Thread {
+    fn frame(&mut self, width: usize, height: usize) -> String {
+        let title = format!(
+            "Thread · {}",
+            source_label(self.target.source.destination())
+        );
+        let content = match &self.result {
+            None => vec!["Opening thread…".into()],
+            Some(Err(error)) => plain_lines(&error.message, width),
+            Some(Ok(page)) if page.messages.is_empty() => {
+                vec!["No messages in this thread.".into()]
+            }
+            Some(Ok(page)) => page
+                .messages
+                .iter()
+                .flat_map(|message| {
+                    let mut lines = vec![plain_row(
+                        &format!("{} · {}", message.from.alias, message.created_at),
+                        width,
+                    )];
+                    for line in crate::document::decisions::body(message).lines() {
+                        lines.extend(plain_lines(line, width));
+                    }
+                    lines.push(String::new());
+                    lines
+                })
+                .collect(),
+        };
+        let room = height.saturating_sub(2);
+        self.offset = self.offset.min(content.len().saturating_sub(room));
+        let mut lines = vec![plain_row(&title, width)];
+        lines.extend(content.into_iter().skip(self.offset).take(room));
+        lines.push(plain_row("↑↓ scroll · Esc Chat list", width));
+        lines.truncate(height);
+        format!("\x1b[?25l{}", lines.join("\r\n"))
     }
 }
 
@@ -304,6 +448,39 @@ impl View {
                 self.page.topics.push(summary);
             }
         }
+        self.project_rows();
+    }
+
+    fn visible(&self) -> impl Iterator<Item = &Row> {
+        self.rows.iter().filter(|row| !self.unread || row.unread)
+    }
+
+    fn confirm_read(&mut self, target: &ThreadTarget, page: &Page) {
+        let Some(unread) = page.thread_unread_count else {
+            return;
+        };
+        let origin = Some(target.source.destination());
+        for message in &mut self.page.messages {
+            if message.thread_id == target.id
+                && message.storage_node() == origin
+                && (unread == 0
+                    || page
+                        .messages
+                        .iter()
+                        .any(|seen| seen.is_read && seen.same_message(message)))
+            {
+                message.is_read = true;
+            }
+        }
+        for summary in &mut self.page.topics {
+            if summary.thread_id == target.id && summary.storage_node() == origin {
+                summary.unread_count = Some(unread);
+            }
+        }
+        self.project_rows();
+    }
+
+    fn project_rows(&mut self) {
         self.rows = topics(&self.page)
             .into_iter()
             .rev()
@@ -322,6 +499,10 @@ impl View {
                         message.from.alias
                     ),
                     unread: topic.unread != 0,
+                    target: message.source.clone().map(|source| ThreadTarget {
+                        source,
+                        id: topic.id.to_owned(),
+                    }),
                 }
             })
             .collect();
@@ -352,13 +533,15 @@ impl View {
                 Some(format!("{} · {reason}", source_label(origin)))
             })
             .collect::<Vec<_>>();
+        let count = self.visible().count();
+        self.selected = self.selected.min(count.saturating_sub(1));
         let mut visible: Vec<_> = self
-            .rows
-            .iter()
-            .filter(|row| !self.unread || row.unread)
-            .map(|row| {
-                let marker = if row.unread { "● " } else { "  " };
-                format!("{marker}{}", row.text)
+            .visible()
+            .enumerate()
+            .map(|(index, row)| {
+                let pointer = if index == self.selected { '›' } else { ' ' };
+                let unread = if row.unread { '●' } else { ' ' };
+                format!("{pointer}{unread} {}", row.text)
             })
             .collect();
         let status = if let Some(error) = &self.error {
@@ -384,6 +567,10 @@ impl View {
             frame.push(status);
         }
         let room = usize::from(rows).saturating_sub(frame.len() + 1);
+        self.offset = self.offset.min(self.selected);
+        self.offset = self
+            .offset
+            .max(self.selected.saturating_sub(room.saturating_sub(1)));
         self.offset = self.offset.min(visible.len().saturating_sub(room));
         frame.extend(visible.into_iter().skip(self.offset).take(room));
         let older = if self.has_older() {
@@ -397,7 +584,7 @@ impl View {
             "refresh"
         };
         frame.push(format!(
-            "Esc back · ↑↓ scroll · u unread · r {reload}{older}"
+            "Esc back · ↑↓ select · Enter open · u unread · r {reload}{older}"
         ));
         let body = frame
             .into_iter()

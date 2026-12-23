@@ -114,3 +114,135 @@ fn chat_overview_preserves_unread_receipts_and_selected_session() {
         .contains(&format!("{label} · unavailable")));
     assert_eq!(sqlite_state(&home), before[0]);
 }
+
+#[test]
+#[ignore = "requires the real Butler mod in REMUDA_BUTLER_MAIL_TEST_REPO"]
+fn browser_thread_history_marks_only_its_origin() {
+    use remuda::workspace::inbox::{Inbox, InboxSource, NativeInbox, Reply, Request};
+    use remuda_core::workspace::cluster_inbox::{HistoryDirection, WorkspaceInboxOp};
+    let repo = PathBuf::from(std::env::var_os("REMUDA_BUTLER_MAIL_TEST_REPO").unwrap());
+    let home = operator_node("thread-home");
+    let mut peer = operator_node("thread-peer");
+    admit_pair(&home, &peer);
+    let listener = Listener::start(&peer);
+    point_client_at(&home, &peer, &listener);
+    boot_paired_inline_butler(&home, &repo, "sleep 90");
+    boot_paired_inline_butler(&peer, &repo, "sleep 90");
+    inbox_seed(&home, "HOME_COLLISION", 1, false);
+    inbox_seed(&peer, "PEER_COLLISION", 2, false);
+    let before = [sqlite_state(&home), sqlite_state(&peer)];
+    let peer_id = peer.fingerprint();
+    let home_id = home.fingerprint();
+    let port = NativeInbox::new(&remuda::daemon::socket_path_in(&home.runtime, &home.name));
+    let history = WorkspaceInboxOp::History {
+        direction: HistoryDirection::Recent,
+        only_sources: None,
+        cursors: Default::default(),
+    };
+    let Response::Value(wire) = port.workspace_inbox(&history).unwrap() else {
+        panic!("expected authorized workspace history");
+    };
+    let page = serde_json::from_str::<remuda::workspace::inbox::WorkspaceHistory>(&wire)
+        .unwrap()
+        .into_page();
+    let collision = page
+        .messages
+        .iter()
+        .filter(|m| m.text.ends_with("-1"))
+        .collect::<Vec<_>>();
+    assert_eq!(collision.len(), 2);
+    assert_eq!(collision[0].thread_id, collision[1].thread_id);
+    assert_eq!([sqlite_state(&home), sqlite_state(&peer)], before);
+    let source = |id: &str| {
+        collision
+            .iter()
+            .find(|row| row.storage_node() == Some(id))
+            .unwrap()
+            .source
+            .as_ref()
+            .unwrap()
+    };
+    let read = |owner: &InboxSource, before_seq| {
+        Request::History {
+            thread_id: Some(collision[0].thread_id.clone()),
+            before_seq,
+            after_seq: None,
+        }
+        .read_at(&port, owner, None)
+    };
+    let authorize = |ids: &[&str]| {
+        write_private_cluster_file(
+            &home,
+            "operator-inbox.json",
+            &serde_json::to_vec(&serde_json::json!({"native_destinations": ids})).unwrap(),
+        );
+    };
+    authorize(&[&home_id]);
+    let Err(denied) = read(source(&peer_id), None) else {
+        panic!("disallowed source returned a thread");
+    };
+    assert!(denied.message.contains("denied"), "{}", denied.message);
+    assert_eq!([sqlite_state(&home), sqlite_state(&peer)], before);
+    authorize(&[&home_id, &peer_id]);
+    let Reply::Page(older) =
+        read(source(&peer_id), Some(100)).unwrap_or_else(|e| panic!("{}", e.message))
+    else {
+        panic!("expected an older page");
+    };
+    assert!(!older.messages[0].is_read);
+    assert_eq!([sqlite_state(&home), sqlite_state(&peer)], before);
+    peer.stop_daemon();
+    assert!(read(source(&peer_id), None).is_err());
+    assert_eq!(sqlite_state(&home), before[0]);
+    peer.restart_daemon();
+    boot_paired_inline_butler(&peer, &repo, "sleep 90");
+    assert_eq!([sqlite_state(&home), sqlite_state(&peer)], before);
+    open_peer_thread_on_pty(&home, &peer, &before);
+    assert_eq!(sqlite_state(&home), before[0]);
+    let decode = |value: &str| serde_json::from_str::<serde_json::Value>(value).unwrap();
+    let peer_before = decode(&before[1]);
+    let mut peer_after = decode(&sqlite_state(&peer));
+    assert_eq!(peer_after["rows"][0]["is_read"], 1);
+    peer_after["rows"][0]["is_read"] = 0.into();
+    assert_eq!(peer_after, peer_before, "only the opened row may change");
+}
+
+fn open_peer_thread_on_pty(home: &Node, peer: &Node, before: &[String; 2]) {
+    let label = remuda::cluster::membership::addressing::node_label(&peer.fingerprint());
+    let mut tui = overview_tui(home, Some(&format!("{label}/butler")));
+    let timeout = Duration::from_secs(10);
+    tui.wait_for("Remuda >", timeout);
+    tui.writer.write_all(b"\x1c").unwrap();
+    tui.wait_for("F8 Chat", timeout);
+    tui.writer.write_all(b"\x1b[19~").unwrap();
+    tui.wait_for("HOME_COLLISION-1", timeout);
+    tui.wait_for("PEER_COLLISION-1", timeout);
+    tui.writer.write_all(b"u").unwrap();
+    tui.wait_for("Chat · Unread", timeout);
+    let screen = tui.screen_text();
+    let down = screen
+        .lines()
+        .position(|line| line.contains("PEER_COLLISION-1"))
+        .unwrap()
+        - screen
+            .lines()
+            .position(|line| line.starts_with('›'))
+            .unwrap();
+    for _ in 0..down {
+        tui.writer.write_all(b"\x1b[B").unwrap();
+    }
+    wait_for("explicit peer row selection", timeout, || {
+        tui.screen_text()
+            .lines()
+            .any(|line| line.starts_with('›') && line.contains("PEER_COLLISION-1"))
+    });
+    assert_eq!([sqlite_state(home), sqlite_state(peer)], *before);
+    tui.writer.write_all(b"\r").unwrap();
+    tui.wait_for(&format!("Thread · {label}"), timeout);
+    tui.wait_for("PEER_COLLISION-1", timeout);
+    assert!(!tui.screen_text().contains("HOME_COLLISION-1"));
+    tui.writer.write_all(b"\x1b").unwrap();
+    tui.wait_for("Chat · Unread", timeout);
+    assert!(tui.screen_text().contains("HOME_COLLISION-1"));
+    assert!(!tui.screen_text().contains("PEER_COLLISION-1"));
+}
