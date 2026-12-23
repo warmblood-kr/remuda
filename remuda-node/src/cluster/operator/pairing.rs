@@ -195,6 +195,18 @@ impl PairedConnection {
         })
     }
 
+    pub(crate) fn workspace_inbox(
+        &self,
+        operation: &remuda_core::workspace::cluster_inbox::WorkspaceInboxOp,
+    ) -> io::Result<Response> {
+        self.exchange(|exchange| {
+            join::workspace_inbox(
+                exchange.address, exchange.issuer_key, exchange.client_key, exchange.now,
+                operation, exchange.route.standby.as_ref(),
+            )
+        })
+    }
+
     /// Create one opaque ID per logical Inbox submission. Reuse it after an
     /// uncertain outcome and keep the original request fields.
     pub fn new_inbox_request_id() -> io::Result<String> {

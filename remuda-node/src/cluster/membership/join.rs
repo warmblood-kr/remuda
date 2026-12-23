@@ -404,6 +404,41 @@ pub(in crate::cluster) fn operator_inbox_routes(
     .map(|(reply, _)| reply)
 }
 
+pub(in crate::cluster) fn workspace_inbox(
+    address: SocketAddr,
+    issuer_public: &[u8; 32],
+    initiator_private: &[u8],
+    timestamp_seconds: i64,
+    operation: &remuda_core::workspace::cluster_inbox::WorkspaceInboxOp,
+    standby: Option<&OperatorGateway>,
+) -> io::Result<remuda_core::protocol::Response> {
+    use crate::cluster::operator::inbox::{PairedReply, CLIENT_WORKSPACE};
+    let mut payload = CLIENT_WORKSPACE.to_vec();
+    serde_json::to_writer(&mut payload, operation)?;
+    let exchange = |address, key: &[u8; 32], now| {
+        let reply = workspace_exchange_with_timeout(
+            address, key, initiator_private, now, &payload, Duration::from_secs(10),
+        )?;
+        match serde_json::from_slice(&reply).map_err(io::Error::other)? {
+            PairedReply::Outcome(response) => Ok(response),
+            PairedReply::HomeConnectionLost => Err(io::Error::new(
+                io::ErrorKind::NotConnected, "lost the connection to the mailbox gateway",
+            )),
+        }
+    };
+    if operation.is_write() {
+        // The gateway may already have committed the request when the holder
+        // loses the response. Do not try it on a different gateway.
+        return exchange(address, issuer_public, timestamp_seconds);
+    }
+    read_with_standby(timestamp_seconds, standby, |route, now| {
+        let (address, key) = route.map_or((address, issuer_public), |gateway| {
+            (gateway.address, &gateway.public_key)
+        });
+        exchange(address, key, now)
+    }).map(|(reply, _)| reply)
+}
+
 pub(in crate::cluster) const CLIENT_WORKSPACE_DOCUMENT: &[u8] =
     b"remuda-operator-workspace-document-v1\n";
 

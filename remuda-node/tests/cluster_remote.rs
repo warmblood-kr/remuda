@@ -5542,7 +5542,7 @@ fn exercise_group_butler_thread(topic_peer: Option<GroupTopicPeer>) {
     // Snapshot the same authorization and mailbox through the old and new
     // transports before opening the thread changes read state.
     if topic_peer.is_none() {
-        verify_workspace_inbox(&native, &home_id, root, &first, &second);
+        verify_workspace_inbox(&native, &paired, &home_id, root, &first, &second);
     }
     let history = InboxOp::History {
         session: None,
@@ -5594,6 +5594,7 @@ fn exercise_group_butler_thread(topic_peer: Option<GroupTopicPeer>) {
 
 fn verify_workspace_inbox(
     native: &dyn remuda::workspace::inbox::Inbox,
+    paired: &dyn remuda::workspace::inbox::Inbox,
     home: &str,
     root: &str,
     first: &Node,
@@ -5610,12 +5611,14 @@ fn verify_workspace_inbox(
         direction: HistoryDirection::Recent, cursors: Default::default(), only_sources: None,
     };
     let expected = legacy["messages"].as_array().unwrap();
-    let page = group_inbox_value(native.workspace_inbox(&history));
-    let actual = page["messages"].as_array().unwrap();
-    assert_eq!(page["coverage"][home], "ok");
-    assert_eq!(actual.iter().filter(|row| row["source"] == home).count(), expected.len());
-    for message in expected {
-        assert!(actual.iter().any(|row| row["source"] == home && row["message"] == *message));
+    for inbox in [native, paired] {
+        let page = group_inbox_value(inbox.workspace_inbox(&history));
+        let actual = page["messages"].as_array().unwrap();
+        assert_eq!(page["coverage"][home], "ok");
+        assert_eq!(actual.iter().filter(|row| row["source"] == home).count(), expected.len());
+        for message in expected {
+            assert!(actual.iter().any(|row| row["source"] == home && row["message"] == *message));
+        }
     }
     let reply = |source| WorkspaceInboxOp::ReplyAll {
         source, message_id: root.into(), text: "Workspace group reply".into(), request_id: "workspace-reply".into(),
@@ -5625,7 +5628,7 @@ fn verify_workspace_inbox(
     let op = reply(home.into());
     let sent = group_inbox_value(native.workspace_inbox(&op));
     assert_eq!(sent["status"], "ok", "{sent}");
-    assert_eq!(group_inbox_value(native.workspace_inbox(&op)), sent);
+    assert_eq!(group_inbox_value(paired.workspace_inbox(&op)), sent);
     let id = sent["value"]["message_id"].as_str().unwrap();
     wait_for("both participants receive the single workspace reply", Duration::from_secs(15), || {
         group_butler_row(first, id).is_object() && group_butler_row(second, id).is_object()

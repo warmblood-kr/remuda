@@ -780,7 +780,7 @@ impl DaemonListenerControl {
                             InboxAccess::SessionInbox => operator.cluster_session_inbox(operation),
                         }
                     },
-                ),
+                ).with_workspace(image.clone()),
                 peer_receiver: Some(Arc::new(move |envelope, source| {
                     image.peer_inbox(envelope, source)
                 })),

@@ -1940,10 +1940,16 @@ fn paired_inbox_access(state: &ListenerState, key: &[u8]) -> Option<PairedInboxA
     }
 }
 
+fn is_operator_inbox_payload(payload: &[u8]) -> bool {
+    payload.starts_with(inbox::CLIENT)
+        || payload == inbox::CLIENT_ROUTES
+        || payload.starts_with(inbox::CLIENT_WORKSPACE)
+}
+
 fn paired_client_request(state: &ListenerState, opened: &frame::OpenedRequest) -> bool {
     use crate::cluster::membership::join;
     let payload = opened.payload.as_slice();
-    if payload.starts_with(inbox::CLIENT) || payload == inbox::CLIENT_ROUTES {
+    if is_operator_inbox_payload(payload) {
         return paired_inbox_access(state, &opened.peer_static).is_some();
     }
     if payload.starts_with(join::CLIENT_WORKSPACE_DOCUMENT) {
@@ -2041,7 +2047,7 @@ fn handle_unadmitted_peer(
         )
     });
     if let Some(response) = response {
-        if opened.payload.starts_with(inbox::CLIENT) || opened.payload == inbox::CLIENT_ROUTES {
+        if is_operator_inbox_payload(&opened.payload) {
             return send_dispatched_response(
                 stream,
                 opened,
@@ -2056,6 +2062,54 @@ fn handle_unadmitted_peer(
     handle_unknown_peer_join(stream, state, opened);
 }
 
+fn paired_inbox_reply(
+    state: &ListenerState,
+    key: &[u8],
+    payload: &[u8],
+    peer_fp: &str,
+    dispatch: &FrameDispatcher,
+) -> inbox::PairedReply {
+    let denied =
+        || inbox::PairedReply::Outcome(Response::error("operator inbox access denied"));
+    match paired_inbox_access(state, key) {
+        None => denied(),
+        Some(access) => match state.limiter.acquire_peer(peer_fp) {
+            None => inbox::PairedReply::Outcome(Response::RateLimited),
+            Some(_permit) => {
+                let is_owner = access == PairedInboxAccess::Owner;
+                let response = if let Some(request) = payload.strip_prefix(inbox::CLIENT) {
+                    inbox::route(
+                        key,
+                        request,
+                        is_owner.then_some(&state.owner_inbox),
+                        dispatch.as_ref(),
+                    )
+                } else if let Some(request) = payload.strip_prefix(inbox::CLIENT_WORKSPACE) {
+                    state.owner_inbox.workspace(key, request, is_owner, dispatch.as_ref())
+                        .map(inbox::PairedReply::Outcome)
+                } else {
+                    inbox::paired_routes(key, is_owner)
+                        .and_then(|routes| {
+                            serde_json::to_string(&routes).map_err(io::Error::other)
+                        })
+                        .map(|routes| inbox::PairedReply::Outcome(Response::Value(routes)))
+                };
+                if paired_inbox_access(state, key) != Some(access) {
+                    if payload.starts_with(inbox::CLIENT_WORKSPACE) {
+                        inbox::PairedReply::Outcome(Response::Uncertain)
+                    } else {
+                        denied()
+                    }
+                } else {
+                    response.unwrap_or_else(|error| {
+                        inbox::PairedReply::Outcome(Response::error(error.to_string()))
+                    })
+                }
+            }
+        },
+    }
+}
+
 fn paired_control_reply(
     state: &ListenerState,
     opened: &frame::OpenedRequest,
@@ -2064,40 +2118,8 @@ fn paired_control_reply(
 ) -> Option<Vec<u8>> {
     let key = opened.peer_static.as_slice();
     let payload = opened.payload.as_slice();
-    if payload.starts_with(inbox::CLIENT) || payload == inbox::CLIENT_ROUTES {
-        let denied =
-            || inbox::PairedReply::Outcome(Response::error("operator inbox access denied"));
-        let response = match paired_inbox_access(state, key) {
-            None => denied(),
-            Some(access) => match state.limiter.acquire_peer(peer_fp) {
-                None => inbox::PairedReply::Outcome(Response::RateLimited),
-                Some(_permit) => {
-                    let is_owner = access == PairedInboxAccess::Owner;
-                    let response = if let Some(request) = payload.strip_prefix(inbox::CLIENT) {
-                        inbox::route(
-                            key,
-                            request,
-                            is_owner.then_some(&state.owner_inbox),
-                            dispatch.as_ref(),
-                        )
-                    } else {
-                        inbox::paired_routes(key, is_owner)
-                            .and_then(|routes| {
-                                serde_json::to_string(&routes).map_err(io::Error::other)
-                            })
-                            .map(|routes| inbox::PairedReply::Outcome(Response::Value(routes)))
-                    };
-                    if paired_inbox_access(state, key) != Some(access) {
-                        denied()
-                    } else {
-                        response.unwrap_or_else(|error| {
-                            inbox::PairedReply::Outcome(Response::error(error.to_string()))
-                        })
-                    }
-                }
-            },
-        };
-        return serde_json::to_vec(&response).ok();
+    if is_operator_inbox_payload(payload) {
+        return serde_json::to_vec(&paired_inbox_reply(state, key, payload, peer_fp, dispatch)).ok();
     }
     if let Some(payload) =
         payload.strip_prefix(crate::cluster::membership::join::CLIENT_WORKSPACE_EVENTS)

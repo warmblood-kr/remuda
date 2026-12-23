@@ -25,6 +25,7 @@ mod native_grant;
 pub(crate) use native_grant::{set_native_access, set_native_owner};
 
 pub(in crate::cluster) const CLIENT: &[u8] = b"remuda-operator-inbox-v1\n";
+pub(in crate::cluster) const CLIENT_WORKSPACE: &[u8] = b"remuda-workspace-inbox-v1\n";
 pub(in crate::cluster) const CLIENT_ROUTES: &[u8] = b"remuda-operator-inbox-routes-v1\n";
 pub(in crate::cluster) const RELAY: &[u8] = b"remuda-operator-inbox-relay-v1\n";
 // This exact payload is outside the existing relay envelope. The pinned peer
@@ -402,9 +403,10 @@ fn native_session_access(gateway: &str, device: Option<&str>) -> io::Result<Inbo
 }
 
 type Dispatch = dyn Fn(InboxOp, InboxAccess, Option<&str>) -> Result<String, String> + Send + Sync;
+pub(super) type RelayDispatch = dyn Fn(&[u8], &[u8]) -> io::Result<Vec<u8>> + Send + Sync;
 
 #[derive(Clone, Default)]
-pub(crate) struct Home(Option<Arc<Dispatch>>);
+pub(crate) struct Home(Option<Arc<Dispatch>>, Option<crate::script::image::Image>);
 
 impl Home {
     pub(crate) fn new(
@@ -413,7 +415,27 @@ impl Home {
             + Sync
             + 'static,
     ) -> Self {
-        Self(Some(Arc::new(dispatch)))
+        Self(Some(Arc::new(dispatch)), None)
+    }
+
+    pub(crate) fn with_workspace(mut self, image: crate::script::image::Image) -> Self {
+        self.1 = Some(image);
+        self
+    }
+
+    pub(in crate::cluster) fn workspace(
+        &self,
+        key: &[u8],
+        payload: &[u8],
+        is_owner: bool,
+        relay: &RelayDispatch,
+    ) -> io::Result<Response> {
+        let Some(image) = &self.1 else {
+            return Ok(Response::error(crate::script::workspace_inbox::UNAVAILABLE));
+        };
+        super::workspace_inbox::paired(
+            image, key, is_owner.then_some(self), relay, serde_json::from_slice(payload)?,
+        )
     }
 
     pub(in crate::cluster) fn reply(

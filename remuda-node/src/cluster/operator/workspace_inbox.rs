@@ -62,6 +62,27 @@ pub(crate) fn local(image: &Image, caller: CallerContext, request: WorkspaceInbo
     result.unwrap_or_else(|error| Response::error(error.to_string()))
 }
 
+pub(super) fn paired(
+    image: &Image,
+    key: &[u8],
+    owner: Option<&inbox::Home>,
+    relay: &inbox::RelayDispatch,
+    request: WorkspaceInboxOp,
+) -> io::Result<Response> {
+    let sources = inbox::paired_routes(key, owner.is_some())?.destinations;
+    Ok(execute(image, request, sources, |call| {
+        let payload = serde_json::to_vec(&inbox::InboxRequest {
+            home: &call.source,
+            operation: call.operation.clone(),
+            request_id: call.request_id.as_deref(),
+        })?;
+        match inbox::route(key, &payload, owner, relay)? {
+            inbox::PairedReply::Outcome(response) => Ok(response),
+            inbox::PairedReply::HomeConnectionLost => Ok(Response::Uncertain),
+        }
+    }))
+}
+
 pub(super) fn admitted_sources() -> io::Result<(String, Vec<String>)> {
     let Some(snapshot) = nodes::snapshot()? else {
         return Ok((STANDALONE.into(), vec![STANDALONE.into()]));
