@@ -10,9 +10,19 @@ pub use workspace::{BootstrapFailure, SshInput, SshWorkspace, AUTHENTICATED_SSH_
 use remuda_core::protocol::Response;
 use std::time::Duration;
 
-pub(crate) fn keymap(
+pub fn catalog_and_input(
     workspace: &SshWorkspace,
-) -> Result<crate::terminal::keybindings::Snapshot, String> {
+) -> std::io::Result<(
+    crate::workspace::catalog::remote::RemotePoller,
+    std::sync::Arc<dyn crate::workspace::catalog::remote::RemoteInputTransport>,
+)> {
+    use std::sync::Arc;
+    let transport = Arc::new(SshRemoteTransport(workspace.clone()));
+    let poller = crate::workspace::catalog::remote::RemotePoller::from_ssh(transport.clone())?;
+    Ok((poller, transport))
+}
+
+pub fn keymap(workspace: &SshWorkspace) -> Result<crate::terminal::keybindings::Snapshot, String> {
     crate::terminal::keybindings::wait_for_snapshot(Duration::from_secs(3), |remaining| {
         match workspace
             .request_keymap(remaining)

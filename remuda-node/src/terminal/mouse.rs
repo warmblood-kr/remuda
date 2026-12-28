@@ -6,7 +6,7 @@ pub use remuda_client_core::terminal_mouse::{
 
 /// Keep a scrolled offset attached to the same absolute history rows as output
 /// grows, or pinned to the oldest row once retained history is full.
-pub(crate) fn anchor_offset_to_new_history(
+pub fn anchor_offset_to_new_history(
     offset: usize,
     previous_total: usize,
     current_total: usize,

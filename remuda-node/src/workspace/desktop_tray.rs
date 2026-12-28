@@ -14,7 +14,7 @@ use std::sync::{
 };
 use std::time::Duration;
 
-pub mod login;
+pub use crate::distribution::tray_login as login;
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(windows)]

@@ -114,7 +114,7 @@ impl ListedSession {
         }
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "workspace-client-test-support"))]
     pub(crate) fn fixture(rows: &[RemoteSessionSnapshot]) -> Arc<[Self]> {
         rows.iter()
             .map(|row| Self {
@@ -127,12 +127,42 @@ impl ListedSession {
     }
 }
 
+#[cfg(feature = "workspace-client-test-support")]
 impl RemoteNodeSnapshot {
-    pub(crate) fn catalog_is_current(&self) -> bool {
+    pub fn fixture(registry_key: String, name: String, state: RemoteState) -> Self {
+        Self {
+            registry_key,
+            name,
+            state,
+            last_sync_age: None,
+            last_updated_at: None,
+            expired: false,
+            last_error: None,
+            sessions: Vec::new(),
+            listed_sessions: None,
+        }
+    }
+
+    pub fn record_visible_fixture_sessions(&mut self) {
+        self.listed_sessions = Some(ListedSession::fixture(&self.sessions));
+    }
+
+    pub fn ensure_visible_fixture_sessions(&mut self) {
+        self.listed_sessions
+            .get_or_insert_with(|| ListedSession::fixture(&self.sessions));
+    }
+
+    pub fn record_fixture_sessions(&mut self, rows: &[remuda_core::SessionSummary]) {
+        self.listed_sessions = Some(rows.iter().map(ListedSession::from_list).collect());
+    }
+}
+
+impl RemoteNodeSnapshot {
+    pub fn catalog_is_current(&self) -> bool {
         self.state == RemoteState::Reachable && !self.expired && self.listed_sessions.is_some()
     }
 
-    pub(crate) fn remote_leader(&self, name: &str, instance: &str) -> Option<&RemoteTeamLeader> {
+    pub fn remote_leader(&self, name: &str, instance: &str) -> Option<&RemoteTeamLeader> {
         let ObservedSession::Current(index) = self.session_state(name, instance) else {
             return None;
         };
@@ -143,7 +173,7 @@ impl RemoteNodeSnapshot {
             .as_ref()
     }
 
-    pub(crate) fn session_state(&self, name: &str, instance_id: &str) -> ObservedSession {
+    pub fn session_state(&self, name: &str, instance_id: &str) -> ObservedSession {
         let Some(rows) = self
             .listed_sessions
             .as_ref()

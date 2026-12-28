@@ -220,7 +220,7 @@ impl DraftTarget {
 
     // The TUI keeps a distinct panel per Selection (peer, session, instance).
     // Unrouted messages within that panel belong to its single Inbox endpoint.
-    pub(crate) fn panel_binding(&self, parent: Option<&Self>) -> Binding {
+    pub fn panel_binding(&self, parent: Option<&Self>) -> Binding {
         if self.mailbox.is_none() && parent.is_some_and(|p| p.mailbox.is_none()) {
             return if parent == Some(self) {
                 Binding::Same

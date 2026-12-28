@@ -17,6 +17,8 @@ pub(crate) mod download;
 pub mod prepare_schedule;
 #[cfg(unix)]
 pub mod rollout;
+#[cfg(any(target_os = "macos", windows))]
+pub mod tray_login;
 
 #[derive(serde::Deserialize, serde::Serialize)]
 pub struct RolloutOverview {

@@ -962,11 +962,7 @@ pub(crate) fn styled_cells(screen: &vt100::Screen, size: Size) -> Vec<Vec<Styled
 }
 
 /// Exact parser geometry, including small synthetic terminal fixtures.
-pub(crate) fn styled_cells_in(
-    screen: &vt100::Screen,
-    rows: u16,
-    cols: u16,
-) -> Vec<Vec<StyledCell>> {
+pub fn styled_cells_in(screen: &vt100::Screen, rows: u16, cols: u16) -> Vec<Vec<StyledCell>> {
     (0..rows)
         .map(|row| {
             (0..cols)
