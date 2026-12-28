@@ -1,6 +1,7 @@
 //! Allowlisted MCP surface for an operator's private ChatGPT connection.
 
-use super::{handle_protocol, ok_reply, serve_bounded, tool_error, tool_text};
+use super::{handle_protocol, ok_reply, tool_error, tool_text};
+mod event_stream;
 use crate::connection::local;
 use remuda_core::{
     protocol::{Request, Response},
@@ -45,8 +46,7 @@ struct FollowUp {
 }
 
 pub fn serve(socket: &Path) -> io::Result<()> {
-    let connector = Connector::new(socket);
-    serve_bounded(|line| connector.handle(line))
+    event_stream::serve(Connector::new(socket))
 }
 
 pub struct Connector {
