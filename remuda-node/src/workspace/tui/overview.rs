@@ -1,18 +1,18 @@
 //! Chat over the connected daemon's shared Inbox History.
 
-mod reply;
 mod participants;
+mod reply;
 
 use super::conversation::{plain_lines, plain_row};
 use crate::cluster::membership::addressing::node_label;
 use crate::terminal::keybindings::Snapshot;
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind};
-use reply::{DirectReply, Parent};
 use participants::Participants;
 use remuda_client_core::inbox::{
     group_reply_parent, topics, Coverage, Failure, HistoryCursor, HistoryDirection, Inbox,
     InboxSource, Message, Page, Reply, Request, WorkspaceHistory, WorkspaceInboxOp,
 };
+use reply::{Parent, Reply as ReplyDraft};
 use std::{
     collections::{BTreeMap, HashSet},
     io::{self, Write},
@@ -29,7 +29,7 @@ pub(super) struct Overview {
     job: Option<Job>,
     thread: Option<Thread>,
     thread_job: Option<ThreadJob>,
-    direct_reply: Option<DirectReply>,
+    reply: Option<ReplyDraft>,
 }
 
 struct Job {
@@ -92,7 +92,7 @@ impl Overview {
             job: None,
             thread: None,
             thread_job: None,
-            direct_reply: None,
+            reply: None,
         }
     }
 
@@ -133,12 +133,12 @@ impl Overview {
             return false;
         };
         if let Some(reply) = self
-            .direct_reply
+            .reply
             .as_mut()
             .filter(|reply| reply.applies(&thread.target))
         {
             if reply.cancel_on(event) {
-                self.direct_reply = None;
+                self.reply = None;
                 return true;
             }
             if reply.event(event, inbox, keymap) {
@@ -150,12 +150,12 @@ impl Overview {
             && inbox.supports_direct_reply()
             && self.thread_job.is_none()
             && !self
-                .direct_reply
+                .reply
                 .as_ref()
-                .is_some_and(DirectReply::holds_submission)
+                .is_some_and(ReplyDraft::holds_submission)
         {
             if let Some(parent) = thread.reply_parent() {
-                self.direct_reply = Some(DirectReply::prepare(parent, inbox));
+                self.reply = Some(ReplyDraft::prepare(parent, inbox));
                 return true;
             }
         }
@@ -179,11 +179,11 @@ impl Overview {
         if let Some(thread) = &mut self.thread {
             if matches!(key.code, KeyCode::Esc | KeyCode::F(8))
                 && self
-                    .direct_reply
+                    .reply
                     .as_ref()
                     .is_some_and(|reply| !reply.holds_submission())
             {
-                self.direct_reply = None;
+                self.reply = None;
             }
             if let Some(participants) = &mut thread.participants {
                 match key.code {
@@ -300,7 +300,7 @@ impl Overview {
     }
 
     fn poll(&mut self) {
-        if let Some(reply) = &mut self.direct_reply {
+        if let Some(reply) = &mut self.reply {
             reply.poll();
         }
         self.poll_thread();
@@ -380,25 +380,32 @@ impl Overview {
                 ));
             }
             let reply = self
-                .direct_reply
-                .as_ref()
+                .reply
+                .as_mut()
                 .filter(|reply| reply.applies(&thread.target));
-            let mut extra = reply.map_or_else(Vec::new, |reply| reply.lines(cols.into()));
-            if reply.is_none()
+            let show_reply = reply.is_some();
+            let mut extra =
+                reply.map_or_else(Vec::new, |reply| reply.lines(cols.into(), rows.into()));
+            if !show_reply
                 && self
                     .inbox
                     .as_ref()
                     .is_some_and(|inbox| inbox.supports_direct_reply())
                 && self.thread_job.is_none()
                 && !self
-                    .direct_reply
+                    .reply
                     .as_ref()
-                    .is_some_and(DirectReply::holds_submission)
+                    .is_some_and(ReplyDraft::holds_submission)
                 && thread.reply_parent().is_some()
             {
-                extra.push("r reply".into());
+                let label = if thread.group_message().is_some() {
+                    "r reply all"
+                } else {
+                    "r reply"
+                };
+                extra.push(label.into());
             }
-            if reply.is_none()
+            if !show_reply
                 && self.thread_job.is_none()
                 && self
                     .inbox
@@ -458,6 +465,9 @@ impl Thread {
     }
 
     fn reply_parent(&self) -> Option<Parent> {
+        if let Some(message) = self.group_message() {
+            return Parent::group(&self.target, message);
+        }
         let page = self.result.as_ref()?.as_ref().ok()?;
         page.messages
             .iter()
@@ -466,6 +476,11 @@ impl Thread {
     }
 
     fn group_parent(&self) -> Option<&str> {
+        self.group_message()
+            .map(|message| message.message_id.as_str())
+    }
+
+    fn group_message(&self) -> Option<&Message> {
         let page = self.result.as_ref()?.as_ref().ok()?;
         group_reply_parent(
             &page.topics,
@@ -474,7 +489,6 @@ impl Thread {
             &self.target.id,
             Some(&self.target.source),
         )
-        .map(|message| message.message_id.as_str())
     }
 
     fn before_seq(&self) -> Option<u64> {

@@ -480,3 +480,109 @@ fn assert_group_reply_rechecks_grant(peer: &Node, home: &Node) {
     }
     assert_eq!(sqlite_state(peer), before);
 }
+#[test]
+#[ignore = "requires real Butler mod in REMUDA_BUTLER_MAIL_TEST_REPO"]
+fn f8_group_reply_all_reviews_current_audience_and_confirms_without_resending() {
+    let repo = PathBuf::from(std::env::var_os("REMUDA_BUTLER_MAIL_TEST_REPO").unwrap());
+    let home = operator_node("group-reply-home");
+    let peer = operator_node("group-reply-peer");
+    admit_pair(&home, &peer);
+    let peer_listener = Listener::start(&peer);
+    let home_listener = Listener::start(&home);
+    point_client_at(&home, &peer, &peer_listener);
+    point_client_at(&peer, &home, &home_listener);
+    boot_paired_inline_butler(&home, &repo, "sleep 120");
+    boot_paired_inline_butler(&peer, &repo, "sleep 120");
+    inbox_seed(&home, "HOME_COLLISION", 1, false);
+    seed_group_reply(&peer, &home);
+    let peer_id = peer.fingerprint();
+    let label = remuda::cluster::membership::addressing::node_label(&peer_id);
+    let timeout = Duration::from_secs(15);
+    let mut tui = overview_tui(&home, Some(&format!("{label}/butler")));
+    tui.wait_for("Remuda >", timeout);
+    tui.writer.write_all(b"\x1c\x1b[19~").unwrap();
+    tui.wait_for("PEER_MANAGED_GROUP", timeout);
+    tui.wait_for("HOME_COLLISION", timeout);
+    let screen = tui.screen_text();
+    let rows = screen.lines().collect::<Vec<_>>();
+    let selected = rows.iter().position(|line| line.starts_with('›')).unwrap();
+    let target = rows
+        .iter()
+        .position(|line| line.contains("PEER_MANAGED_GROUP"))
+        .unwrap();
+    let key: &[u8] = if selected < target {
+        b"\x1b[B"
+    } else {
+        b"\x1b[A"
+    };
+    for _ in 0..selected.abs_diff(target) {
+        tui.writer.write_all(key).unwrap();
+    }
+    tui.writer.write_all(b"\r").unwrap();
+    tui.wait_for(&format!("Thread · {label}"), timeout);
+    tui.wait_for("r reply all", timeout);
+    tui.writer.write_all(b"r").unwrap();
+    tui.wait_for("Reply All to 1 recipient", timeout);
+    assert!(!tui.screen_text().contains("historical-recipient"));
+    tui.writer.write_all(b"\r").unwrap();
+    tui.wait_for("Reply All to reviewed recipients", timeout);
+    eval_node(
+        &peer,
+        r#"
+      local cfg=remuda._butler_managed_threads_config
+      local ack=remuda._qa_group_ack
+      local store,db=cfg.simple.store,cfg.simple.db
+      assert(store.finish_peer_group(db,remuda._qa_group_invitation,ack.node,remuda.json.encode(ack)))
+      assert(assert(store.managed_thread(db,cfg.peer.cluster_nodes()..'/01ARZ3NDEKTSV4RRFFQ69G5F01')).revision==1)
+    "#,
+    );
+    tui.writer.write_all(b"reviewed group reply\r").unwrap();
+    tui.wait_for("Audience changed", timeout);
+    assert!(tui.screen_text().contains("reviewed group reply"));
+    tui.writer.write_all(b"r").unwrap();
+    tui.wait_for("Reply All to 2 recipients", timeout);
+    assert!(tui.screen_text().contains(&home.fingerprint()));
+    tui.writer.write_all(b"\r").unwrap();
+    tui.wait_for("Reply All to reviewed recipients", timeout);
+    tui.writer.write_all(b"\r").unwrap();
+    tui.wait_for("Reply unconfirmed", timeout);
+    tui.writer.write_all(b"\rc").unwrap();
+    tui.wait_for("Reply saved to Inbox", timeout);
+    assert_group_reply_delivery(&peer, &home, timeout);
+}
+
+fn assert_group_reply_delivery(peer: &Node, home: &Node, timeout: Duration) {
+    let delivery = eval_node(
+        peer,
+        r#"
+      local cfg=remuda._butler_managed_threads_config
+      local db=cfg.simple.db
+      local rows=assert(db:query('SELECT message_id FROM simple_messages WHERE body=?',{'reviewed group reply'}))
+      assert(#rows==1 and remuda._qa_group_submissions==2)
+      local id=rows[1].message_id
+      local active=assert(remuda._butler_bus.agents.butler)
+      assert(cfg.mail.operator_message(active.id,id) and not cfg.mail.operator_message(remuda._qa_group_removed,id))
+      assert(assert(db:query('SELECT count(*) AS n FROM operator_requests'))[1].n==1)
+      assert(assert(db:query('SELECT count(*) AS n FROM peer_thread_command_outbox'))[1].n==0)
+      assert(#assert(cfg.simple.store.peer_group_outcomes(db,id))==1)
+      return id
+    "#,
+    );
+    wait_for("one real remote recipient", timeout, || {
+        eval_node(
+            home,
+            &format!(
+                r#"
+          local agent=assert(remuda._butler_bus.agents.butler)
+          local row=remuda._butler_mail.operator_message(agent.id,{delivery:?})
+          if not row then return 'waiting' end
+          assert(row.body=='reviewed group reply')
+          local db=remuda._butler_simple_inbox.db
+          assert(assert(db:query('SELECT count(*) AS n FROM simple_messages WHERE body=?',{{row.body}}))[1].n==1)
+          assert(remuda._butler_mail.operator_message({INBOX_TEST_OWNER:?},{GUARDED_GROUP_ROOT:?}).body=='HOME_COLLISION-1')
+          return 'delivered'
+        "#
+            ),
+        ) == "delivered"
+    });
+}
