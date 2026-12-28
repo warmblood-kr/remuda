@@ -1,6 +1,6 @@
 //! Thread rows projected from authorized Inbox history.
 
-use super::{Message, Page};
+use super::{InboxSource, Message, Page, TopicSummary};
 
 pub struct Topic<'a> {
     pub id: &'a str,
@@ -76,4 +76,42 @@ pub fn topics(page: &Page) -> Vec<Topic<'_>> {
     }
     topics.sort_by_key(|topic| topic.last_index);
     topics
+}
+
+/// Group envelope eligible for a reply control. Butler authorizes the operation.
+pub fn can_reply_all(message: &Message) -> bool {
+    message.receipt_of.is_none() && !message.recipients.is_empty()
+}
+
+/// Prefer the canonical group envelope. A participant's mailbox may only
+/// contain replies, so use its first visible group envelope or loaded history.
+pub fn group_reply_parent<'a>(
+    topics: &'a [TopicSummary],
+    messages: &'a [Message],
+    previous: Option<&'a Message>,
+    thread: &str,
+    source: Option<&InboxSource>,
+) -> Option<&'a Message> {
+    previous
+        .into_iter()
+        .chain(topics.iter().flat_map(|topic| {
+            topic
+                .reply_anchor
+                .iter()
+                .chain(&topic.root)
+                .chain(&topic.first_visible)
+        }))
+        .chain(messages)
+        .filter(|message| {
+            message.thread_id == thread
+                && message.storage_node() == source.map(InboxSource::destination)
+                && can_reply_all(message)
+        })
+        // Keep the same envelope unless history provides a more complete audience.
+        .min_by_key(|message| {
+            (
+                message.message_id != thread || message.in_reply_to_id().is_some(),
+                std::cmp::Reverse(message.recipients.len()),
+            )
+        })
 }
