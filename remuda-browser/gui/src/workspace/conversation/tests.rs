@@ -37,6 +37,7 @@ impl Inbox for Fixture {
             }
             InboxOp::ScheduledMail { .. } => panic!("unexpected schedule request"),
             InboxOp::SessionInbox { .. } => panic!("unexpected session inbox request"),
+            InboxOp::ScopedForward { .. } => panic!("unexpected scoped Forward request"),
             InboxOp::ThreadRoster { .. }
             | InboxOp::ThreadSend { .. }
             | InboxOp::ThreadAdmit { .. }
