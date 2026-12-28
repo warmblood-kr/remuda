@@ -1,6 +1,6 @@
 //! Read the installed Browser selection and its release index without launching it.
 
-use super::{build_slot, bundled, read_index, read_selection, store, tui, App, GUI};
+use super::{build_slot, bundled, read_index, read_selection, store, tray, tui, App, GUI};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -47,11 +47,16 @@ impl Entry {
     }
 }
 
-pub fn entries(cli: &Path) -> [Entry; 2] {
+pub fn entries(cli: &Path) -> [Entry; 3] {
     std::thread::scope(|scope| {
         let gui = scope.spawn(|| entry(&GUI, "browser", cli, store(cli).ok()));
-        let tui = entry(&tui::TUI, "tui", cli, tui::store());
-        [gui.join().expect("Browser inventory worker"), tui]
+        let tui = scope.spawn(|| entry(&tui::TUI, "tui", cli, tui::store()));
+        let tray = entry(&tray::TRAY, "tray", cli, tray::store());
+        [
+            gui.join().expect("Browser inventory worker"),
+            tui.join().expect("TUI inventory worker"),
+            tray,
+        ]
     })
 }
 

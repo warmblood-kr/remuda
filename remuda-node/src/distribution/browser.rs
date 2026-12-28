@@ -38,6 +38,7 @@ struct App {
     lock: &'static str,
     tag: &'static str,
     target: fn() -> &'static str,
+    legacy_feed: bool,
 }
 
 const GUI: App = App {
@@ -50,6 +51,7 @@ const GUI: App = App {
     lock: "browser-update.lock",
     tag: "browser",
     target,
+    legacy_feed: true,
 };
 
 pub mod tui {
@@ -71,6 +73,7 @@ pub mod tui {
         lock: "tui-update.lock",
         tag: "browser-tui",
         target,
+        legacy_feed: true,
     };
 
     pub fn can_install() -> bool {
@@ -106,6 +109,55 @@ pub mod tui {
             ("android", "aarch64") => "aarch64-linux-android",
             _ => super::target(),
         }
+    }
+}
+
+pub mod tray {
+    use super::*;
+
+    pub const EXECUTABLE: &str = if cfg!(windows) {
+        "remuda-tray.exe"
+    } else {
+        "remuda-tray"
+    };
+
+    pub(super) const TRAY: App = App {
+        label: "Remuda Tray",
+        entry_kind: "Tray",
+        index: "tray-latest.json",
+        asset: "remuda-tray",
+        executable: EXECUTABLE,
+        selection: "tray-selection.json",
+        lock: "tray-update.lock",
+        tag: "browser-tray",
+        target,
+        legacy_feed: false,
+    };
+
+    pub fn launch_path(cli: &Path) -> Result<Option<PathBuf>, String> {
+        if let Some(root) = store() {
+            if let Some(path) = super::select(&TRAY, &root)? {
+                return Ok(Some(path));
+            }
+        }
+        let sibling = cli.with_file_name(EXECUTABLE);
+        check_entry(&TRAY, &sibling, false).map(|present| present.then_some(sibling))
+    }
+
+    pub fn install(channel: Option<&str>) -> Result<String, String> {
+        let root = store().ok_or("cannot find the user data directory for Remuda Tray")?;
+        fs::create_dir_all(root.parent().expect("Tray store has a parent"))
+            .map_err(|error| format!("cannot create the Remuda app directory: {error}"))?;
+        super::install_app(&TRAY, &root, channel)
+    }
+
+    pub fn rollback() -> Result<String, String> {
+        let root = store().ok_or("cannot find the user data directory for Remuda Tray")?;
+        super::rollback_app(&TRAY, &root)
+    }
+
+    pub(super) fn store() -> Option<PathBuf> {
+        super::super::data_home().map(|base| base.join("remuda/apps/tray"))
     }
 }
 
@@ -472,7 +524,8 @@ fn latest(app: &App, channel: &str, active: Publisher) -> Result<(Release, Publi
     if target.is_empty() {
         return Err(format!("no {} releases for this platform", app.label));
     }
-    let wait = if active == Publisher::Browser { 120 } else { 8 };
+    let allow_legacy = app.legacy_feed && active == Publisher::Legacy;
+    let wait = if allow_legacy { 8 } else { 120 };
     match download_index(app, Publisher::Browser, Duration::from_secs(wait)) {
         Ok(bytes) => {
             let index = decode_index(&bytes)?;
@@ -480,12 +533,12 @@ fn latest(app: &App, channel: &str, active: Publisher) -> Result<(Release, Publi
                 return Ok((release.clone(), Publisher::Browser));
             }
         }
-        Err(error) if active == Publisher::Browser => return Err(error),
+        Err(error) if !allow_legacy => return Err(error),
         Err(_) => {}
     }
     // Existing installations can stay on the retained feed until Browser
     // publishes this target. An adopted Browser slot stays on that publisher.
-    if active == Publisher::Legacy {
+    if allow_legacy {
         let bytes = download_index(app, Publisher::Legacy, Duration::from_secs(112))?;
         let index = decode_index(&bytes)?;
         if let Some(release) = index.release(channel, target)? {
@@ -509,6 +562,9 @@ fn decode_index(bytes: &[u8]) -> Result<Index, String> {
 }
 
 fn read_index(app: &App, timeout: Duration) -> Result<Index, String> {
+    if !app.legacy_feed {
+        return decode_index(&download_index(app, Publisher::Browser, timeout)?);
+    }
     let modern = download_index(app, Publisher::Browser, timeout / 2);
     let legacy = || download_index(app, Publisher::Legacy, timeout / 2);
     match modern {
