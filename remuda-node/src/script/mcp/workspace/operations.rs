@@ -139,16 +139,22 @@ impl Workspace<'_> {
         let request = Request::RemoteInputLine {
             name: target.name,
             instance_id: target.instance,
-            client_id: args.request_id,
+            client_id: args.request_id.clone(),
             seq: 1,
             bytes: args.text.into_bytes(),
         };
-        let result = self
-            .request(target.peer.as_deref(), &request)
-            .map_err(|_| "input delivery unconfirmed; inspect the session before retrying")?;
-        match result {
-            Response::Ack { duplicate } => Ok(json!({"applied": true, "duplicate": duplicate})),
-            other => Err(problem(other)),
+        // A daemon ACK covers the input batch, even when Return had no observable
+        // effect. Only the harness can confirm acceptance of the task.
+        match self.request(target.peer.as_deref(), &request) {
+            Ok(Response::Ack { duplicate }) => Ok(json!({
+                "applied": true, "duplicate": duplicate,
+                "request_id": args.request_id, "submission": "unconfirmed"
+            })),
+            Err(_) | Ok(Response::Uncertain | Response::WriteTimeout) => Err(format!(
+                "Input delivery unconfirmed for {}. Inspect the session, task receipt and pending approvals. Do not resend automatically.",
+                args.request_id
+            )),
+            Ok(other) => Err(problem(other)),
         }
     }
 

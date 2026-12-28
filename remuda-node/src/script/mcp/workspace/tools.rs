@@ -106,7 +106,7 @@ fn descriptor(name: &str, profile: &Profile) -> Value {
             schema(json!({"directory": string, "after": string}), &[]), true, true),
         "workspace_drive_read" => ("Read an approved remuda:/// UTF-8 document up to 32 KiB.",
             schema(json!({"uri": string}), &["uri"]), true, true),
-        "workspace_terminal_send" => ("Submit a single line to the exact terminal instance. Check the screen if delivery is uncertain.",
+        "workspace_terminal_send" => ("Send one nonempty line with Return to the exact terminal instance. An input ACK does not confirm submission or task acceptance. Check the screen, task receipt and any pending approval. Do not automatically resend or send extra Return.",
             schema(json!({"target": target, "text": string, "request_id": id}), &["target", "text", "request_id"]), false, true),
         "workspace_conversation_send" => ("Send a message or reply in the exact Browser mailbox. Use a reply_to message ID for an existing thread.",
             schema(json!({"target": target, "mailbox": string, "text": string, "subject": string,

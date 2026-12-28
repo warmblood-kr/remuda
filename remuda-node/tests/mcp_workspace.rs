@@ -204,15 +204,20 @@ fn profiles_share_workspace_state_and_only_write_can_change_it() {
         fixture.call(&read, "workspace_terminal_send", line.clone())["isError"],
         true
     );
+    let mut empty = line.clone();
+    empty["text"] = json!("");
     assert_eq!(
-        fixture.call(&write, "workspace_terminal_send", line.clone())["structuredContent"]
-            ["duplicate"],
-        false
-    );
-    assert_eq!(
-        fixture.call(&write, "workspace_terminal_send", line)["structuredContent"]["duplicate"],
+        fixture.call(&write, "workspace_terminal_send", empty)["isError"],
         true
     );
+    for duplicate in [false, true] {
+        let result = fixture.call(&write, "workspace_terminal_send", line.clone());
+        let receipt = &result["structuredContent"];
+        assert_eq!(receipt["applied"], true);
+        assert_eq!(receipt["duplicate"], duplicate);
+        assert_eq!(receipt["submission"], "unconfirmed");
+        assert_eq!(receipt["request_id"], line["request_id"]);
+    }
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
         let snapshot = fixture.call(&read, "workspace_terminal_read", target.clone());
