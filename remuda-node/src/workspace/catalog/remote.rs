@@ -114,7 +114,7 @@ impl ListedSession {
         }
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "workspace-client-test-support"))]
     pub(crate) fn fixture(rows: &[RemoteSessionSnapshot]) -> Arc<[Self]> {
         rows.iter()
             .map(|row| Self {
@@ -124,6 +124,36 @@ impl ListedSession {
                 remote_leader: None,
             })
             .collect()
+    }
+}
+
+#[cfg(feature = "workspace-client-test-support")]
+impl RemoteNodeSnapshot {
+    pub fn fixture(registry_key: String, name: String, state: RemoteState) -> Self {
+        Self {
+            registry_key,
+            name,
+            state,
+            last_sync_age: None,
+            last_updated_at: None,
+            expired: false,
+            last_error: None,
+            sessions: Vec::new(),
+            listed_sessions: None,
+        }
+    }
+
+    pub fn record_visible_fixture_sessions(&mut self) {
+        self.listed_sessions = Some(ListedSession::fixture(&self.sessions));
+    }
+
+    pub fn ensure_visible_fixture_sessions(&mut self) {
+        self.listed_sessions
+            .get_or_insert_with(|| ListedSession::fixture(&self.sessions));
+    }
+
+    pub fn record_fixture_sessions(&mut self, rows: &[remuda_core::SessionSummary]) {
+        self.listed_sessions = Some(rows.iter().map(ListedSession::from_list).collect());
     }
 }
 

@@ -15,6 +15,8 @@ pub mod browser;
 pub mod candidate;
 pub(crate) mod download;
 pub mod prepare_schedule;
+#[cfg(any(target_os = "macos", windows))]
+pub mod tray_login;
 #[cfg(unix)]
 pub mod rollout;
 
