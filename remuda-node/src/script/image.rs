@@ -966,7 +966,7 @@ impl Image {
             return Err("operator inbox access denied".into());
         }
         script::inbox::validate_paired_id(&operation, request_id)?;
-        let origin = if let Some(source) = operation.native_reply_source() {
+        let origin = if let Some(source) = operation.pinned_source() {
             let origin = crate::cluster::membership::nodes::load()
                 .map_err(|error| error.to_string())?
                 .map_or_else(
@@ -1030,15 +1030,16 @@ impl Image {
         caller: CallerContext,
         scope: Option<ScopedInbox>,
     ) -> Result<String, String> {
-        if matches!(&operation, InboxOp::GuardedGroupReply { .. })
-            && !matches!(
-                &scope,
-                Some(ScopedInbox::Paired {
-                    origin: Some(_),
-                    ..
-                })
-            )
-        {
+        if matches!(
+            &operation,
+            InboxOp::GuardedGroupReply { .. } | InboxOp::ScopedForward { .. }
+        ) && !matches!(
+            &scope,
+            Some(ScopedInbox::Paired {
+                origin: Some(_),
+                ..
+            })
+        ) {
             return Err("operator inbox access denied".into());
         }
         script::inbox::validate(&operation)?;

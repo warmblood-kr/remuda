@@ -2,7 +2,9 @@
 
 use mlua::{Function, Lua, Table, Value};
 use remuda_core::workspace::{
-    inbox::{DirectReplyAction, GroupRecipient, GroupReplyAction, InboxOp, RecipientRole},
+    inbox::{
+        DirectReplyAction, ForwardAction, GroupRecipient, GroupReplyAction, InboxOp, RecipientRole,
+    },
     schedule::ScheduleOp,
 };
 
@@ -104,6 +106,18 @@ fn valid_scoped_reply(operation: &InboxOp) -> bool {
 pub(super) fn validate(operation: &InboxOp) -> Result<(), String> {
     let valid = match operation {
         InboxOp::ScheduledMail { operation } => return operation.validate(),
+        InboxOp::ScopedForward { target, action } => {
+            valid_identity(&target.source)
+                && valid_identity(&target.message_id)
+                && match action {
+                    ForwardAction::Prepare => true,
+                    ForwardAction::Submit { intent } | ForwardAction::Confirm { intent } => {
+                        valid_identity(&intent.operator_id)
+                            && valid_group_recipients(&intent.recipients)
+                            && intent.text.as_deref().is_none_or(valid_body)
+                    }
+                }
+        }
         InboxOp::DirectReply { .. } | InboxOp::GuardedGroupReply { .. } => {
             valid_scoped_reply(operation)
         }
@@ -258,17 +272,18 @@ pub(super) fn validate_paired_id(operation: &InboxOp, id: Option<&str>) -> Resul
             return Err("schedule request ID does not match creation ID".into());
         }
     }
-    let prepare_reply = match operation {
+    let prepare = match operation {
+        InboxOp::ScopedForward { action, .. } => Some(matches!(action, ForwardAction::Prepare)),
         InboxOp::DirectReply { action, .. } => Some(matches!(action, DirectReplyAction::Prepare)),
         InboxOp::GuardedGroupReply { action, .. } => {
             Some(matches!(action, GroupReplyAction::Prepare))
         }
         _ => None,
     };
-    if prepare_reply.is_some_and(|prepare| {
+    if prepare.is_some_and(|prepare| {
         id.is_none() != prepare || id.is_some_and(|id| id.starts_with("butler_mcp_"))
     }) {
-        return Err("invalid scoped reply request ID".into());
+        return Err("invalid scoped mail request ID".into());
     }
     match id {
         Some(value)

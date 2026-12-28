@@ -487,7 +487,12 @@ impl Home {
         };
         // Serialize a guarded write with supported Native Inbox grant changes.
         // Use a different file from the membership lock read by the Lua writer.
-        let _grant_guard = if matches!(request.operation, InboxOp::GuardedGroupReply { .. }) {
+        let guarded_forward = device.is_none()
+            && request.operation.is_write()
+            && matches!(request.operation, InboxOp::ScopedForward { .. });
+        let _grant_guard = if guarded_forward
+            || matches!(request.operation, InboxOp::GuardedGroupReply { .. })
+        {
             let lock = native_grant::lock()?;
             let (_, registry) = membership::nodes::load()?.ok_or_else(denied)?;
             if !registry.authorized_nodes.iter().any(|peer| {
