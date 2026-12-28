@@ -68,13 +68,9 @@ pub(super) fn paired(
     relay: &inbox::RelayDispatch,
     request: WorkspaceInboxOp,
 ) -> io::Result<Response> {
-    if matches!(
-        &request,
-        WorkspaceInboxOp::Scoped {
-            operation: InboxOp::DirectReply { .. },
-            ..
-        }
-    ) {
+    if matches!(&request, WorkspaceInboxOp::Scoped { operation, .. }
+        if operation.native_reply_source().is_some())
+    {
         return Ok(Response::error(DENIED));
     }
     let routes = inbox::paired_routes(key, owner.is_some())?;
@@ -199,10 +195,9 @@ fn approved(request: &WorkspaceInboxOp, sources: &[String], calls: &[Call]) -> b
                     source.as_deref() == Some(&call.source)
                         && WorkspaceInboxOp::allows_scoped(operation)
                         && operation == planned
-                        && match operation {
-                            InboxOp::DirectReply { target, .. } => target.source == call.source,
-                            _ => true,
-                        }
+                        && operation
+                            .native_reply_source()
+                            .is_none_or(|source| source == call.source)
                         && request_id == &call.request_id
                         && (!operation.is_write() || request_id.is_some())
                 }
@@ -241,8 +236,8 @@ fn execute(
         {
             return Response::error("unsupported scoped Inbox operation");
         }
-        if let InboxOp::DirectReply { target, .. } = operation {
-            if source.as_deref() != Some(&target.source) {
+        if let Some(reply_source) = operation.native_reply_source() {
+            if source.as_deref() != Some(reply_source) {
                 return Response::error(DENIED);
             }
         } else if source.is_none() {

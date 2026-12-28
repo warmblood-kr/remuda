@@ -10,9 +10,16 @@ use crate::cluster::{
 use serde_json::{json, Map, Value};
 use std::{io, path::Path};
 
+pub(super) fn lock() -> io::Result<storage::StateLock> {
+    let directory = storage::cluster_state_dir()?.join("cluster");
+    storage::verify_directory(&directory)?;
+    storage::StateLock::acquire_named(&directory, "operator-inbox.lock")
+}
+
 pub(crate) fn set_native_owner(node: &str, allow: bool) -> io::Result<()> {
     let directory = storage::cluster_state_dir()?.join("cluster");
     storage::verify_directory(&directory)?;
+    let _grant = lock()?;
     let _lock = storage::StateLock::acquire(&directory)?;
     let local = identity::load_identity_at(&directory)?;
     let registry = registry::load_registry_at(&directory)?;
@@ -44,6 +51,7 @@ pub(crate) fn set_native_owner(node: &str, allow: bool) -> io::Result<()> {
 pub(crate) fn set_native_access(enabled: bool) -> io::Result<()> {
     let directory = storage::cluster_state_dir()?.join("cluster");
     storage::verify_directory(&directory)?;
+    let _grant = lock()?;
     let _lock = storage::StateLock::acquire(&directory)?;
     change_grants(&directory.join(GRANTS_FILE), |grants| {
         if enabled {

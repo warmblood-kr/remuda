@@ -105,6 +105,7 @@ impl WorkspaceInboxOp {
                 | InboxOp::Send { .. }
                 | InboxOp::Reply { .. }
                 | InboxOp::DirectReply { .. }
+                | InboxOp::GuardedGroupReply { .. }
                 | InboxOp::SendMany { .. }
                 | InboxOp::ReplyMany { .. }
                 | InboxOp::Forward { .. }

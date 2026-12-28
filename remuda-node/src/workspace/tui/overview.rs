@@ -1,18 +1,18 @@
 //! Chat over the connected daemon's shared Inbox History.
 
-mod direct_reply;
 mod participants;
+mod reply;
 
 use super::conversation::{plain_lines, plain_row};
 use crate::cluster::membership::addressing::node_label;
 use crate::terminal::keybindings::Snapshot;
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind};
-use direct_reply::{DirectReply, Parent};
 use participants::Participants;
 use remuda_client_core::inbox::{
     group_reply_parent, topics, Coverage, Failure, HistoryCursor, HistoryDirection, Inbox,
     InboxSource, Message, Page, Reply, Request, WorkspaceHistory, WorkspaceInboxOp,
 };
+use reply::{DirectReply, Parent};
 use std::{
     collections::{BTreeMap, HashSet},
     io::{self, Write},
