@@ -182,7 +182,10 @@ impl<T: serde::de::DeserializeOwned> WorkspaceReplyEvents<T> {
     }
 }
 
-pub(super) fn workspace_response(inbox: &dyn Inbox, request: &WorkspaceInboxOp) -> io::Result<Response> {
+pub(super) fn workspace_response(
+    inbox: &dyn Inbox,
+    request: &WorkspaceInboxOp,
+) -> io::Result<Response> {
     match inbox.workspace_inbox(request)? {
         Response::Error(reason) if unsupported(&reason) => {
             Err(io::Error::new(io::ErrorKind::Unsupported, reason))

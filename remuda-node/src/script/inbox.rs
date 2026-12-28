@@ -2,7 +2,9 @@
 
 use mlua::{Function, Lua, Table, Value};
 use remuda_core::workspace::{
-    inbox::{DirectReplyAction, ForwardAction, GroupRecipient, GroupReplyAction, InboxOp, RecipientRole},
+    inbox::{
+        DirectReplyAction, ForwardAction, GroupRecipient, GroupReplyAction, InboxOp, RecipientRole,
+    },
     schedule::ScheduleOp,
 };
 
@@ -105,7 +107,8 @@ pub(super) fn validate(operation: &InboxOp) -> Result<(), String> {
     let valid = match operation {
         InboxOp::ScheduledMail { operation } => return operation.validate(),
         InboxOp::ScopedForward { target, action } => {
-            valid_identity(&target.source) && valid_identity(&target.message_id)
+            valid_identity(&target.source)
+                && valid_identity(&target.message_id)
                 && match action {
                     ForwardAction::Prepare => true,
                     ForwardAction::Submit { intent } | ForwardAction::Confirm { intent } => {

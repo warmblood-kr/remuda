@@ -1030,15 +1030,16 @@ impl Image {
         caller: CallerContext,
         scope: Option<ScopedInbox>,
     ) -> Result<String, String> {
-        if matches!(&operation, InboxOp::GuardedGroupReply { .. } | InboxOp::ScopedForward { .. })
-            && !matches!(
-                &scope,
-                Some(ScopedInbox::Paired {
-                    origin: Some(_),
-                    ..
-                })
-            )
-        {
+        if matches!(
+            &operation,
+            InboxOp::GuardedGroupReply { .. } | InboxOp::ScopedForward { .. }
+        ) && !matches!(
+            &scope,
+            Some(ScopedInbox::Paired {
+                origin: Some(_),
+                ..
+            })
+        ) {
             return Err("operator inbox access denied".into());
         }
         script::inbox::validate(&operation)?;

@@ -487,7 +487,8 @@ impl Home {
         };
         // Serialize a guarded write with supported Native Inbox grant changes.
         // Use a different file from the membership lock read by the Lua writer.
-        let guarded_forward = device.is_none() && request.operation.is_write()
+        let guarded_forward = device.is_none()
+            && request.operation.is_write()
             && matches!(request.operation, InboxOp::ScopedForward { .. });
         let _grant_guard = if guarded_forward
             || matches!(request.operation, InboxOp::GuardedGroupReply { .. })
