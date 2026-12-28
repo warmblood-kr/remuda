@@ -177,6 +177,7 @@ fn unsupported(reason: &str) -> bool {
         "unknown operator mail request" | "runtime error: unknown operator mail request"
     ) || reason.starts_with("unknown variant `scoped_forward`, expected ")
         || reason.contains("could not read the request: unknown variant `scoped_forward`")
+        || reason.starts_with("data did not match any variant of untagged enum Relay")
 }
 
 fn call(
