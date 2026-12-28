@@ -1,15 +1,17 @@
 //! Chat over the connected daemon's shared Inbox History.
 
 mod direct_reply;
+mod participants;
 
 use super::conversation::{plain_lines, plain_row};
 use crate::cluster::membership::addressing::node_label;
 use crate::terminal::keybindings::Snapshot;
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind};
 use direct_reply::{DirectReply, Parent};
+use participants::Participants;
 use remuda_client_core::inbox::{
-    topics, Coverage, Failure, HistoryCursor, HistoryDirection, Inbox, InboxSource, Message, Page,
-    Reply, Request, WorkspaceHistory, WorkspaceInboxOp,
+    group_reply_parent, topics, Coverage, Failure, HistoryCursor, HistoryDirection, Inbox,
+    InboxSource, Message, Page, Reply, Request, WorkspaceHistory, WorkspaceInboxOp,
 };
 use std::{
     collections::{BTreeMap, HashSet},
@@ -79,6 +81,7 @@ struct Thread {
     older_error: Option<Failure>,
     prepended: usize,
     offset: usize,
+    participants: Option<Participants>,
 }
 
 impl Overview {
@@ -160,7 +163,12 @@ impl Overview {
     }
 
     fn event(&mut self, event: &Event, keymap: &Snapshot) {
-        if self.reply_event(event, keymap) {
+        if self
+            .thread
+            .as_ref()
+            .is_none_or(|thread| thread.participants.is_none())
+            && self.reply_event(event, keymap)
+        {
             return;
         }
         let Event::Key(key) = event else { return };
@@ -177,7 +185,31 @@ impl Overview {
             {
                 self.direct_reply = None;
             }
+            if let Some(participants) = &mut thread.participants {
+                match key.code {
+                    KeyCode::Esc => thread.participants = None,
+                    KeyCode::F(8) => {
+                        self.thread = None;
+                        self.view = None;
+                    }
+                    KeyCode::Up => participants.scroll_up(),
+                    KeyCode::Down => participants.scroll_down(),
+                    _ => {}
+                }
+                return;
+            }
             match key.code {
+                KeyCode::Char('p') if self.thread_job.is_none() => {
+                    if let (Some(inbox), Some(parent)) = (
+                        self.inbox
+                            .as_ref()
+                            .filter(|inbox| inbox.supports_thread_roster()),
+                        thread.group_parent(),
+                    ) {
+                        thread.participants =
+                            Some(Participants::load(inbox.clone(), &thread.target, parent));
+                    }
+                }
                 KeyCode::Esc => self.thread = None,
                 KeyCode::F(8) => {
                     self.thread = None;
@@ -340,6 +372,13 @@ impl Overview {
     pub(super) fn frame(&mut self, cols: u16, rows: u16) -> Option<String> {
         self.poll();
         if let Some(thread) = &mut self.thread {
+            if let Some(participants) = &mut thread.participants {
+                return Some(participants.frame(
+                    thread.target.source.destination(),
+                    cols.into(),
+                    rows.into(),
+                ));
+            }
             let reply = self
                 .direct_reply
                 .as_ref()
@@ -358,6 +397,16 @@ impl Overview {
                 && thread.reply_parent().is_some()
             {
                 extra.push("r reply".into());
+            }
+            if reply.is_none()
+                && self.thread_job.is_none()
+                && self
+                    .inbox
+                    .as_ref()
+                    .is_some_and(|inbox| inbox.supports_thread_roster())
+                && thread.group_parent().is_some()
+            {
+                extra.push("p participants".into());
             }
             return Some(thread.frame(cols.into(), rows.into(), self.thread_job.is_some(), extra));
         }
@@ -404,6 +453,7 @@ impl Thread {
             older_error: None,
             prepended: 0,
             offset: 0,
+            participants: None,
         }
     }
 
@@ -413,6 +463,18 @@ impl Thread {
             .iter()
             .rev()
             .find_map(|message| Parent::new(&self.target, message))
+    }
+
+    fn group_parent(&self) -> Option<&str> {
+        let page = self.result.as_ref()?.as_ref().ok()?;
+        group_reply_parent(
+            &page.topics,
+            &page.messages,
+            None,
+            &self.target.id,
+            Some(&self.target.source),
+        )
+        .map(|message| message.message_id.as_str())
     }
 
     fn before_seq(&self) -> Option<u64> {
@@ -784,6 +846,7 @@ fn source_label(origin: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use remuda_core::{protocol::Response, workspace::inbox::InboxOp};
 
     #[test]
     fn leaving_a_pending_older_page_preserves_the_overview() {
@@ -815,6 +878,128 @@ mod tests {
         assert!(overview.thread.is_none());
         assert!(overview.thread_job.is_none());
         assert_eq!((view.unread, view.offset, view.selected), (true, 3, 5));
+    }
+
+    struct RosterConnection(mpsc::Sender<(WorkspaceInboxOp, mpsc::Sender<Response>)>);
+    impl Inbox for RosterConnection {
+        fn supports(&self, _: &remuda_client_core::inbox::Selection) -> bool {
+            true
+        }
+
+        fn supports_thread_roster(&self) -> bool {
+            true
+        }
+
+        fn request(&self, _: InboxOp) -> io::Result<Response> {
+            panic!("participants must not use an implicit mailbox");
+        }
+
+        fn workspace_inbox(&self, op: &WorkspaceInboxOp) -> io::Result<Response> {
+            let (sender, answer) = mpsc::channel();
+            self.0.send((op.clone(), sender)).unwrap();
+            Ok(answer.recv().unwrap())
+        }
+    }
+
+    fn group_message(id: &str, source: &str) -> Message {
+        let mut message: Message = serde_json::from_value(serde_json::json!({
+            "message_id": id, "thread_id": "thread", "subject": "Hello",
+            "from": {"alias": "agent"}, "created_at": "2026-12-28T00:00:00Z",
+            "text": "", "is_read": false,
+            "recipients": [{"role": "to", "address": {"alias": "operator"}}]
+        }))
+        .unwrap();
+        message.source = Some(InboxSource::local(source.to_owned()));
+        message
+    }
+
+    #[test]
+    fn participants_reuses_the_exact_source_and_keeps_the_thread_on_back() {
+        let (requests, call) = mpsc::channel();
+        let mut overview = Overview::new(Some(Arc::new(RosterConnection(requests))));
+        overview.view = Some(View::default());
+        let mut thread = Thread::new(ThreadTarget {
+            source: InboxSource::local("origin-b".into()),
+            id: "thread".into(),
+        });
+        thread.result = Some(Ok(Page {
+            messages: vec![
+                group_message("thread", "origin-a"),
+                group_message("reply", "origin-b"),
+            ],
+            ..Page::default()
+        }));
+        overview.thread = Some(thread);
+
+        let keymap = Snapshot::default();
+        let event = |code| Event::Key(KeyEvent::from(code));
+        assert!(overview.frame(80, 24).unwrap().contains("p participants"));
+        overview.event(&event(KeyCode::Char('p')), &keymap);
+        let (op, response) = call
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .unwrap();
+        assert!(matches!(op, WorkspaceInboxOp::Scoped {
+            source: Some(source),
+            operation: InboxOp::ThreadRoster { message_id },
+            request_id: None,
+        } if source == "origin-b" && message_id == "reply"));
+        response
+            .send(Response::Value(
+                serde_json::json!({
+                    "status": "ok", "value": {"revision": 9, "can_manage": true, "members": [
+                        {"session": "member-a", "node": "origin-a"},
+                        {"session": "member-b", "node": "origin-b", "pending": true}
+                    ]}
+                })
+                .to_string(),
+            ))
+            .unwrap();
+        let started = std::time::Instant::now();
+        loop {
+            let frame = overview.frame(80, 24).unwrap();
+            if frame.contains("member-b") {
+                assert!(frame.contains("member-a") && frame.contains("pending"));
+                break;
+            }
+            assert!(started.elapsed() < std::time::Duration::from_secs(2));
+            std::thread::yield_now();
+        }
+        overview.event(&event(KeyCode::Esc), &keymap);
+        assert!(overview
+            .frame(80, 24)
+            .unwrap()
+            .contains("Thread · origin-b"));
+        let page = overview
+            .thread
+            .as_ref()
+            .unwrap()
+            .result
+            .as_ref()
+            .unwrap()
+            .as_ref()
+            .ok()
+            .unwrap();
+        assert!(page.messages.iter().all(|message| !message.is_read));
+        assert!(call.try_recv().is_err());
+
+        overview.event(&event(KeyCode::Char('p')), &keymap);
+        let (_, response) = call
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .unwrap();
+        response
+            .send(Response::Value(r#"{"status":"denied"}"#.into()))
+            .unwrap();
+        let started = std::time::Instant::now();
+        loop {
+            let frame = overview.frame(80, 24).unwrap();
+            assert!(!frame.contains("member-a") && !frame.contains("member-b"));
+            if frame.contains("Participants unavailable") {
+                break;
+            }
+            assert!(started.elapsed() < std::time::Duration::from_secs(2));
+            std::thread::yield_now();
+        }
+        assert!(call.try_recv().is_err());
     }
 
     #[test]

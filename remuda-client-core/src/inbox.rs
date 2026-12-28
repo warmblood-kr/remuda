@@ -10,7 +10,7 @@ use std::io;
 
 mod topics;
 mod workspace;
-pub use topics::{topics, Topic};
+pub use topics::{can_reply_all, group_reply_parent, topics, Topic};
 pub use workspace::{Coverage, WorkspaceHistory, WorkspaceReplyEvents};
 
 pub use remuda_core::workspace::catalog::Selection;
@@ -33,6 +33,10 @@ pub trait Inbox: Send + Sync {
     }
 
     fn supports_direct_reply(&self) -> bool {
+        false
+    }
+
+    fn supports_thread_roster(&self) -> bool {
         false
     }
 
