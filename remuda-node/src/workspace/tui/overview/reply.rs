@@ -9,14 +9,20 @@ use crossterm::event::{Event, KeyCode, KeyEventKind};
 use remuda_client_core::inbox::{new_request_id, WorkspaceInboxOp};
 use remuda_core::{
     protocol::Response,
-    workspace::inbox::{DirectReplyAction, DirectReplyTarget, InboxOp},
+    workspace::inbox::{
+        DirectReplyAction, DirectReplyTarget, GroupReplyAction, GroupReplyTarget, InboxOp,
+    },
 };
 use serde::Deserialize;
 use std::sync::{mpsc, Arc};
 
-pub(super) struct Parent {
-    target: DirectReplyTarget,
-    alias: String,
+#[derive(Clone)]
+pub(super) enum Parent {
+    Direct {
+        target: DirectReplyTarget,
+        alias: String,
+    },
+    Group(GroupReplyTarget),
 }
 
 impl Parent {
@@ -37,7 +43,7 @@ impl Parent {
         {
             return None;
         }
-        Some(Self {
+        Some(Self::Direct {
             alias: from.alias.clone(),
             target: DirectReplyTarget {
                 source: source.into(),
@@ -51,18 +57,71 @@ impl Parent {
         })
     }
 
+    pub(super) fn group(thread: &ThreadTarget, message: &Message) -> Option<Self> {
+        let from = std::iter::once(&message.from)
+            .chain(
+                message
+                    .recipients
+                    .iter()
+                    .map(|recipient| &recipient.address),
+            )
+            .find(|address| {
+                address.kind.as_deref() == Some("operator")
+                    && address.host.as_deref() == Some("local")
+            })?;
+        Some(Self::Group(GroupReplyTarget {
+            source: thread.source.destination().into(),
+            operator_id: from.id.clone()?,
+            thread_id: thread.id.clone(),
+            message_id: message.message_id.clone(),
+        }))
+    }
+
     fn belongs_to(&self, thread: &ThreadTarget) -> bool {
-        self.target.source == thread.source.destination() && self.target.thread_id == thread.id
+        let (source, id) = match self {
+            Self::Direct { target, .. } => (&target.source, &target.thread_id),
+            Self::Group(target) => (&target.source, &target.thread_id),
+        };
+        source == thread.source.destination() && id == &thread.id
+    }
+
+    fn operation(self, action: DirectReplyAction, audience: Option<String>) -> Option<InboxOp> {
+        Some(match self {
+            Self::Direct { target, .. } => InboxOp::DirectReply { target, action },
+            Self::Group(target) => InboxOp::GuardedGroupReply {
+                target,
+                action: match action {
+                    DirectReplyAction::Prepare => GroupReplyAction::Prepare,
+                    DirectReplyAction::Submit { text } => GroupReplyAction::Submit {
+                        text,
+                        audience: audience?,
+                    },
+                    DirectReplyAction::Confirm { text } => GroupReplyAction::Confirm {
+                        text,
+                        audience: audience?,
+                    },
+                },
+            },
+        })
     }
 }
 
 #[derive(Deserialize)]
-#[serde(tag = "direct", rename_all = "snake_case")]
-enum Evidence {
+#[serde(rename_all = "snake_case")]
+enum Status {
     Ready,
     ReadOnly,
+    Stale,
     Unconfirmed,
-    Confirmed { message_id: String },
+    Confirmed,
+}
+
+#[derive(Deserialize)]
+struct Evidence {
+    direct: Option<Status>,
+    group: Option<Status>,
+    message_id: Option<String>,
+    audience: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -70,18 +129,10 @@ struct ReplyOutcome {
     value: Evidence,
 }
 
-fn call(
-    inbox: &dyn Inbox,
-    source: DirectReplyTarget,
-    action: DirectReplyAction,
-    request_id: Option<String>,
-) -> Option<Evidence> {
+fn call(inbox: &dyn Inbox, operation: InboxOp, request_id: Option<String>) -> Option<Evidence> {
     let command = WorkspaceInboxOp::Scoped {
-        source: Some(source.source.clone()),
-        operation: InboxOp::DirectReply {
-            target: source,
-            action,
-        },
+        source: operation.native_reply_source().map(str::to_owned),
+        operation,
         request_id,
     };
     let Response::Value(value) = inbox.workspace_inbox(&command).ok()? else {
@@ -92,18 +143,46 @@ fn call(
         .map(|reply| reply.value)
 }
 
+struct Audience {
+    token: String,
+    labels: Vec<String>,
+}
+
+impl Audience {
+    fn decode(token: String) -> Option<Self> {
+        let (_, _, pins): (String, u64, Vec<[String; 6]>) = serde_json::from_str(&token).ok()?;
+        let labels = pins
+            .into_iter()
+            .map(|[node, kind, session, instance, _id, role]| {
+                format!("{role} · {session} ({kind}) · {node} · {instance}")
+            })
+            .collect::<Vec<_>>();
+        (!labels.is_empty()).then_some(Self { token, labels })
+    }
+}
+
 enum State {
-    Preparing,
+    Preparing(Option<String>),
+    Review {
+        draft: Option<String>,
+        offset: usize,
+        at_end: bool,
+    },
+    Stale(String),
     ReadOnly(Option<String>),
     Draft(LineComposer),
-    Pending { request_id: String, text: String },
+    Pending {
+        request_id: String,
+        text: String,
+    },
     Confirmed,
 }
 
-pub(super) struct DirectReply {
+pub(super) struct Reply {
     parent: Parent,
     state: State,
     job: Option<Job>,
+    audience: Option<Audience>,
 }
 
 struct Job {
@@ -111,12 +190,13 @@ struct Job {
     submitting: bool,
 }
 
-impl DirectReply {
+impl Reply {
     pub(super) fn prepare(parent: Parent, inbox: &Arc<dyn Inbox>) -> Self {
         let mut reply = Self {
             parent,
-            state: State::Preparing,
+            state: State::Preparing(None),
             job: None,
+            audience: None,
         };
         reply.run(inbox, DirectReplyAction::Prepare, None);
         reply
@@ -124,11 +204,18 @@ impl DirectReply {
 
     fn run(&mut self, inbox: &Arc<dyn Inbox>, action: DirectReplyAction, id: Option<String>) {
         let inbox = Arc::clone(inbox);
-        let source = self.parent.target.clone();
         let submitting = matches!(action, DirectReplyAction::Submit { .. });
+        let Some(operation) = self.parent.clone().operation(
+            action,
+            self.audience
+                .as_ref()
+                .map(|audience| audience.token.clone()),
+        ) else {
+            return;
+        };
         let (sender, answer) = mpsc::sync_channel(1);
         std::thread::spawn(move || {
-            let _ = sender.send(call(inbox.as_ref(), source, action, id));
+            let _ = sender.send(call(inbox.as_ref(), operation, id));
         });
         self.job = Some(Job { answer, submitting });
     }
@@ -142,21 +229,40 @@ impl DirectReply {
         };
         let submitting = job.submitting;
         self.job = None;
-        match (&self.state, reply) {
-            (State::Preparing, Some(Evidence::Ready)) => {
-                self.state = State::Draft(LineComposer::default())
+        let group = matches!(self.parent, Parent::Group(_));
+        let (status, message_id, audience) = reply.map_or((None, None, None), |reply| {
+            let status = if group { reply.group } else { reply.direct };
+            (status, reply.message_id, reply.audience)
+        });
+        match (&self.state, status) {
+            (State::Preparing(draft), Some(Status::Ready)) if group => {
+                self.audience = audience.and_then(Audience::decode);
+                self.state = if self.audience.is_some() {
+                    State::Review {
+                        draft: draft.clone(),
+                        offset: 0,
+                        at_end: false,
+                    }
+                } else {
+                    State::ReadOnly(draft.clone())
+                };
             }
-            (State::Preparing, _) => self.state = State::ReadOnly(None),
-            (State::Pending { .. }, Some(Evidence::Confirmed { message_id }))
-                if !message_id.is_empty() =>
+            (State::Preparing(_), Some(Status::Ready)) => {
+                self.state = State::Draft(LineComposer::default());
+            }
+            (State::Preparing(draft), _) => self.state = State::ReadOnly(draft.clone()),
+            (State::Pending { .. }, Some(Status::Confirmed))
+                if message_id.is_some_and(|id| !id.is_empty()) =>
             {
                 self.state = State::Confirmed;
             }
-            (State::Pending { text, .. }, Some(Evidence::ReadOnly)) if submitting => {
+            (State::Pending { text, .. }, Some(Status::ReadOnly)) if submitting && !group => {
                 self.state = State::ReadOnly(Some(text.clone()));
             }
-            // Even a generic denial after submission can hide a committed write. Keep
-            // the exact intent and use the read-only check on subsequent input.
+            (State::Pending { text, .. }, Some(Status::Stale)) if submitting && group => {
+                self.state = State::Stale(text.clone());
+            }
+            // Ambiguous outcomes can only be checked against the same stored intent.
             _ => {}
         }
     }
@@ -172,7 +278,11 @@ impl DirectReply {
     pub(super) fn cancel_on(&self, event: &Event) -> bool {
         matches!(
             self.state,
-            State::Draft(_) | State::ReadOnly(_) | State::Preparing
+            State::Draft(_)
+                | State::ReadOnly(_)
+                | State::Preparing(_)
+                | State::Review { .. }
+                | State::Stale(_)
         ) && matches!(event, Event::Key(key) if key.kind == KeyEventKind::Press && key.code == KeyCode::Esc)
     }
 
@@ -211,6 +321,33 @@ impl DirectReply {
         if key.kind != KeyEventKind::Press || !key.modifiers.is_empty() {
             return false;
         }
+        if let State::Review {
+            draft,
+            offset,
+            at_end,
+        } = &mut self.state
+        {
+            match key.code {
+                KeyCode::Up => *offset = offset.saturating_sub(1),
+                KeyCode::Down if !*at_end => *offset += 1,
+                KeyCode::Enter if *at_end => {
+                    let mut input = LineComposer::default();
+                    if let Some(text) = draft {
+                        input.insert_text(text);
+                    }
+                    self.state = State::Draft(input);
+                }
+                _ => {}
+            }
+            return true;
+        }
+        if let State::Stale(text) = &self.state {
+            if key.code == KeyCode::Char('r') && self.job.is_none() {
+                self.state = State::Preparing(Some(text.clone()));
+                self.run(inbox, DirectReplyAction::Prepare, None);
+            }
+            return true;
+        }
         if let State::Pending { request_id, text } = &self.state {
             if key.code == KeyCode::Char('c') && self.job.is_none() {
                 self.run(
@@ -225,19 +362,63 @@ impl DirectReply {
         false
     }
 
-    pub(super) fn lines(&self, width: usize) -> Vec<String> {
-        match &self.state {
-            State::Preparing => vec!["Checking reply recipient…".into()],
-            State::ReadOnly(draft) => draft
-                .iter()
-                .cloned()
-                .chain(["Reply unavailable · read only".into()])
-                .collect(),
+    pub(super) fn lines(&mut self, width: usize, height: usize) -> Vec<String> {
+        match &mut self.state {
+            State::Preparing(_) => vec!["Checking reply recipient…".into()],
+            State::Review { offset, at_end, .. } => {
+                let Some(audience) = &self.audience else {
+                    return Vec::new();
+                };
+                let rows: Vec<_> = audience
+                    .labels
+                    .iter()
+                    .flat_map(|label| super::plain_lines(label, width))
+                    .collect();
+                let room = height.saturating_sub(5).min(rows.len());
+                *at_end = room > 0 && offset.saturating_add(room) >= rows.len();
+                let count = audience.labels.len();
+                let noun = if count == 1 {
+                    "recipient"
+                } else {
+                    "recipients"
+                };
+                let mut lines = vec![format!("Reply All to {count} {noun}")];
+                lines.extend(rows.into_iter().skip(*offset).take(room));
+                lines.push(
+                    if *at_end {
+                        "Enter accepts audience · Esc cancels"
+                    } else {
+                        "↓ more recipients · Esc cancels"
+                    }
+                    .into(),
+                );
+                lines
+            }
+            State::Stale(text) => {
+                let mut lines = super::plain_lines(text, width);
+                lines.truncate(3);
+                lines.push("Audience changed · r review again · draft kept".into());
+                lines
+            }
+            State::ReadOnly(draft) => {
+                let reason = match &self.parent {
+                    Parent::Group(target)
+                        if target.source
+                            == remuda_core::workspace::cluster_inbox::STANDALONE_INBOX =>
+                    {
+                        "Managed Reply All requires cluster membership"
+                    }
+                    Parent::Group(_) => "Managed Reply All unavailable · read only",
+                    Parent::Direct { .. } => "Reply unavailable · read only",
+                };
+                draft.iter().cloned().chain([reason.into()]).collect()
+            }
             State::Draft(input) => {
-                let mut lines = vec![format!(
-                    "Reply to {} · Enter sends · Esc cancels",
-                    self.parent.alias
-                )];
+                let target = match &self.parent {
+                    Parent::Direct { alias, .. } => format!("Reply to {alias}"),
+                    Parent::Group(_) => "Reply All to reviewed recipients".into(),
+                };
+                let mut lines = vec![format!("{target} · Enter sends · Esc cancels")];
                 lines.extend(input.display_lines("> ", width, 3));
                 if input.text().len() > 65536 {
                     lines.push("Reply exceeds 64 KiB".into());
