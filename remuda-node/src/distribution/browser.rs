@@ -19,8 +19,11 @@ pub const EXECUTABLE: &str = if cfg!(windows) {
     "remuda-gui"
 };
 
-const INDEX_ROOT: &str = "https://warmblood-kr.github.io/remuda";
-const RELEASES: &str = "https://github.com/warmblood-kr/remuda/releases/download";
+const LEGACY_INDEX_ROOT: &str = "https://warmblood-kr.github.io/remuda";
+const LEGACY_RELEASES: &str = "https://github.com/warmblood-kr/remuda/releases/download";
+const BROWSER_RELEASES: &str = "https://github.com/warmblood-kr/remuda-browser/releases/download";
+const BROWSER_INDEX_ROOT: &str =
+    "https://github.com/warmblood-kr/remuda-browser/releases/download/browser-index";
 const LEGACY_BUILD: &str = "legacy-build";
 const METADATA_LIMIT: u64 = 64 * 1024;
 const ASSET_LIMIT: u64 = 256 * 1024 * 1024;
@@ -122,11 +125,37 @@ struct Release {
     sha256: String,
 }
 
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+enum Publisher {
+    #[default]
+    Legacy,
+    Browser,
+}
+
+impl Publisher {
+    fn index_root(self) -> &'static str {
+        match self {
+            Self::Legacy => LEGACY_INDEX_ROOT,
+            Self::Browser => BROWSER_INDEX_ROOT,
+        }
+    }
+
+    fn releases(self) -> &'static str {
+        match self {
+            Self::Legacy => LEGACY_RELEASES,
+            Self::Browser => BROWSER_RELEASES,
+        }
+    }
+}
+
 #[derive(Clone, Deserialize, Serialize, PartialEq, Eq)]
 struct Installed {
     #[serde(flatten)]
     release: Release,
     channel: String,
+    #[serde(default)]
+    publisher: Publisher,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -235,8 +264,15 @@ fn install_app(app: &App, root: &Path, channel: Option<&str>) -> Result<String, 
             .map(|state| state.active.channel.clone())
             .unwrap_or_else(super::channel)
     });
-    let release = latest(app, &channel)?;
-    let candidate = Installed { release, channel };
+    let active_publisher = old
+        .as_ref()
+        .map_or(Publisher::Legacy, |state| state.active.publisher);
+    let (release, publisher) = latest(app, &channel, active_publisher)?;
+    let candidate = Installed {
+        release,
+        channel,
+        publisher,
+    };
     if let Some(state) = &old {
         check_version(&state.active, &candidate)?;
     }
@@ -431,25 +467,67 @@ fn target() -> &'static str {
     }
 }
 
-fn latest(app: &App, channel: &str) -> Result<Release, String> {
+fn latest(app: &App, channel: &str, active: Publisher) -> Result<(Release, Publisher), String> {
     let target = (app.target)();
     if target.is_empty() {
         return Err(format!("no {} releases for this platform", app.label));
     }
-    read_index(app, Duration::from_secs(120))?
-        .release(channel, target)?
-        .cloned()
-        .ok_or_else(|| format!("no {channel} {} release for {target}", app.label))
+    let wait = if active == Publisher::Browser { 120 } else { 8 };
+    match download_index(app, Publisher::Browser, Duration::from_secs(wait)) {
+        Ok(bytes) => {
+            let index = decode_index(&bytes)?;
+            if let Some(release) = index.release(channel, target)? {
+                return Ok((release.clone(), Publisher::Browser));
+            }
+        }
+        Err(error) if active == Publisher::Browser => return Err(error),
+        Err(_) => {}
+    }
+    // Existing installations can stay on the retained feed until Browser
+    // publishes this target. An adopted Browser slot stays on that publisher.
+    if active == Publisher::Legacy {
+        let bytes = download_index(app, Publisher::Legacy, Duration::from_secs(112))?;
+        let index = decode_index(&bytes)?;
+        if let Some(release) = index.release(channel, target)? {
+            return Ok((release.clone(), Publisher::Legacy));
+        }
+    }
+    Err(format!("no {channel} {} release for {target}", app.label))
 }
 
-fn read_index(app: &App, timeout: Duration) -> Result<Index, String> {
-    let index_url = format!("{INDEX_ROOT}/{}", app.index);
-    let bytes = super::download::https(&index_url, METADATA_LIMIT, timeout, None)?;
-    let index: Index = from_metadata(&bytes)?;
+fn download_index(app: &App, publisher: Publisher, timeout: Duration) -> Result<Vec<u8>, String> {
+    let index_url = format!("{}/{}", publisher.index_root(), app.index);
+    super::download::https(&index_url, METADATA_LIMIT, timeout, None)
+}
+
+fn decode_index(bytes: &[u8]) -> Result<Index, String> {
+    let index: Index = from_metadata(bytes)?;
     if index.schema != 1 {
         return Err("unsupported app release index schema".into());
     }
     Ok(index)
+}
+
+fn read_index(app: &App, timeout: Duration) -> Result<Index, String> {
+    let modern = download_index(app, Publisher::Browser, timeout / 2);
+    let legacy = || download_index(app, Publisher::Legacy, timeout / 2);
+    match modern {
+        Ok(bytes) => {
+            let mut index = decode_index(&bytes)?;
+            // Inventory can show both channels during the transition. The
+            // installer still selects one publisher for index and asset.
+            if let Ok(old) = legacy().and_then(|bytes| decode_index(&bytes)) {
+                for (target, entry) in old.stable {
+                    index.stable.entry(target).or_insert(entry);
+                }
+                for (target, entry) in old.nightly {
+                    index.nightly.entry(target).or_insert(entry);
+                }
+            }
+            Ok(index)
+        }
+        Err(_) => decode_index(&legacy()?),
+    }
 }
 
 impl Index {
@@ -523,7 +601,8 @@ fn install_slot(app: &App, root: &Path, candidate: &Installed) -> Result<(), Str
     } else {
         format!("{}-{version}", app.tag)
     };
-    let url = format!("{RELEASES}/{tag}/{}-{target}{suffix}", app.asset);
+    let releases = candidate.publisher.releases();
+    let url = format!("{releases}/{tag}/{}-{target}{suffix}", app.asset);
     let bytes = download(&url, ASSET_LIMIT)?;
     verify_digest(app, Sha256::digest(&bytes), release)?;
     let path = build_slot(app, root, &release.build, true)?.expect("create yields a slot");
