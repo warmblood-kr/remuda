@@ -218,6 +218,12 @@ fn profiles_share_workspace_state_and_only_write_can_change_it() {
         assert_eq!(receipt["submission"], "unconfirmed");
         assert_eq!(receipt["request_id"], line["request_id"]);
     }
+    let mut changed = line.clone();
+    changed["text"] = json!("different");
+    assert_eq!(
+        fixture.call(&write, "workspace_terminal_send", changed)["isError"],
+        true
+    );
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
         let snapshot = fixture.call(&read, "workspace_terminal_read", target.clone());
