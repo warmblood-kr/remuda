@@ -8,6 +8,7 @@ use remuda_core::{protocol::Response, workspace::inbox::InboxOp};
 use serde::{Deserialize, Serialize};
 use std::io;
 
+mod forward;
 mod topics;
 mod workspace;
 pub use topics::{can_reply_all, group_reply_parent, topics, Topic};
@@ -514,10 +515,14 @@ pub struct ScopedRequest {
     source: InboxSource,
     operation: InboxOp,
     request_id: Option<String>,
+    forward: Option<forward::ForwardSubmission>,
 }
 
 impl ScopedRequest {
     pub fn execute(&self, inbox: &dyn Inbox) -> Result<Reply, Failure> {
+        if self.uses_forward_confirmation() {
+            return self.confirm_forward(inbox);
+        }
         if let (InboxOp::ReplyAll { message_id, text }, Some(request_id)) =
             (&self.operation, &self.request_id)
         {
@@ -798,6 +803,7 @@ impl Request {
             source,
             operation,
             request_id,
+            forward: None,
         })
     }
 
@@ -820,6 +826,7 @@ impl Request {
             source,
             operation,
             request_id: Some(request_id),
+            forward: None,
         })
     }
 

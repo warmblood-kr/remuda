@@ -130,6 +130,10 @@ pub enum InboxOp {
     ScheduledMail {
         operation: ScheduleOp,
     },
+    ScopedForward {
+        target: ForwardTarget,
+        action: ForwardAction,
+    },
     Forward {
         message_id: String,
         recipients: Vec<GroupRecipient>,
@@ -177,6 +181,30 @@ pub enum GroupReplyAction {
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct ForwardTarget {
+    pub source: String,
+    pub message_id: String,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "mode", rename_all = "snake_case", deny_unknown_fields)]
+pub enum ForwardAction {
+    Prepare,
+    Submit { intent: ForwardIntent },
+    Confirm { intent: ForwardIntent },
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ForwardIntent {
+    pub operator_id: String,
+    pub recipients: Vec<GroupRecipient>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct GroupRecipient {
     pub session: String,
     pub instance_id: String,
@@ -220,6 +248,14 @@ impl InboxOp {
         }
     }
 
+    /// Operations whose source is part of the intent, rather than a routing hint.
+    pub fn pinned_source(&self) -> Option<&str> {
+        match self {
+            Self::ScopedForward { target, .. } => Some(&target.source),
+            _ => self.native_reply_source(),
+        }
+    }
+
     pub fn is_write(&self) -> bool {
         match self {
             Self::SessionInbox { .. }
@@ -233,6 +269,7 @@ impl InboxOp {
             Self::GuardedGroupReply { action, .. } => {
                 matches!(action, GroupReplyAction::Submit { .. })
             }
+            Self::ScopedForward { action, .. } => matches!(action, ForwardAction::Submit { .. }),
             Self::ScheduledMail { operation } => operation.is_write(),
             _ => true,
         }
@@ -261,6 +298,7 @@ impl std::fmt::Debug for InboxOp {
             Self::ThreadAdmit { .. } => "InboxOp::ThreadAdmit",
             Self::ThreadRemove { .. } => "InboxOp::ThreadRemove",
             Self::ScheduledMail { .. } => "InboxOp::ScheduledMail",
+            Self::ScopedForward { .. } => "InboxOp::ScopedForward",
             Self::Forward { .. } => "InboxOp::Forward",
         })
     }

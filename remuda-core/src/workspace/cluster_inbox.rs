@@ -109,6 +109,7 @@ impl WorkspaceInboxOp {
                 | InboxOp::SendMany { .. }
                 | InboxOp::ReplyMany { .. }
                 | InboxOp::Forward { .. }
+                | InboxOp::ScopedForward { .. }
                 | InboxOp::ThreadRoster { .. }
                 | InboxOp::ThreadSend { .. }
                 | InboxOp::ThreadAdmit { .. }

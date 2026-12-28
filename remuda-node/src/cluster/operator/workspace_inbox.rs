@@ -196,7 +196,7 @@ fn approved(request: &WorkspaceInboxOp, sources: &[String], calls: &[Call]) -> b
                         && WorkspaceInboxOp::allows_scoped(operation)
                         && operation == planned
                         && operation
-                            .native_reply_source()
+                            .pinned_source()
                             .is_none_or(|source| source == call.source)
                         && request_id == &call.request_id
                         && (!operation.is_write() || request_id.is_some())
@@ -236,8 +236,8 @@ fn execute(
         {
             return Response::error("unsupported scoped Inbox operation");
         }
-        if let Some(reply_source) = operation.native_reply_source() {
-            if source.as_deref() != Some(reply_source) {
+        if let Some(pinned) = operation.pinned_source() {
+            if source.as_deref() != Some(pinned) {
                 return Response::error(DENIED);
             }
         } else if source.is_none() {
