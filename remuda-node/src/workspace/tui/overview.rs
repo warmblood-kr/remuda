@@ -1,5 +1,6 @@
 //! Chat over the connected daemon's shared Inbox History.
 
+pub(super) mod forward;
 mod participants;
 mod reply;
 
@@ -7,10 +8,11 @@ use super::conversation::{plain_lines, plain_row};
 use crate::cluster::membership::addressing::node_label;
 use crate::terminal::keybindings::Snapshot;
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind};
+use forward::Forward;
 use participants::Participants;
 use remuda_client_core::inbox::{
     group_reply_parent, topics, Coverage, Failure, HistoryCursor, HistoryDirection, Inbox,
-    InboxSource, Message, Page, Reply, Request, WorkspaceHistory, WorkspaceInboxOp,
+    InboxSource, Message, Page, Reply, Request, Selection, WorkspaceHistory, WorkspaceInboxOp,
 };
 use reply::{Parent, Reply as ReplyDraft};
 use std::{
@@ -30,6 +32,7 @@ pub(super) struct Overview {
     thread: Option<Thread>,
     thread_job: Option<ThreadJob>,
     reply: Option<ReplyDraft>,
+    forward: Option<Forward>,
 }
 
 struct Job {
@@ -93,6 +96,7 @@ impl Overview {
             thread: None,
             thread_job: None,
             reply: None,
+            forward: None,
         }
     }
 
@@ -264,14 +268,57 @@ impl Overview {
         }
     }
 
+    fn forward_event(
+        &mut self,
+        event: &Event,
+        keymap: &Snapshot,
+        candidates: impl FnOnce() -> Vec<Selection>,
+    ) -> bool {
+        let (Some(thread), Some(inbox)) = (&self.thread, &self.inbox) else {
+            return false;
+        };
+        if let Some(forward) = self
+            .forward
+            .as_mut()
+            .filter(|forward| forward.visible() && forward.applies(&thread.target))
+        {
+            if forward.event(event, inbox, keymap, candidates) {
+                self.forward = None;
+            }
+            return true;
+        }
+        let open = matches!(event, Event::Key(key) if key.kind == KeyEventKind::Press
+            && key.modifiers.is_empty() && key.code == KeyCode::Char('f'));
+        if !open
+            || !inbox.supports_direct_reply()
+            || self.thread_job.is_some()
+            || thread.participants.is_some()
+            || self
+                .reply
+                .as_ref()
+                .is_some_and(|reply| reply.applies(&thread.target))
+        {
+            return false;
+        }
+        match &mut self.forward {
+            Some(forward) if forward.applies(&thread.target) => forward.show(),
+            Some(forward) if forward.in_flight() => return false,
+            slot => *slot = Forward::new(thread, candidates()),
+        }
+        true
+    }
+
     pub(super) fn handle(
         &mut self,
         event: &Event,
         keymap: &Snapshot,
         can_open: impl FnOnce() -> bool,
+        candidates: impl FnOnce() -> Vec<Selection>,
     ) -> bool {
         if self.active() {
-            self.event(event, keymap);
+            if !self.forward_event(event, keymap, candidates) {
+                self.event(event, keymap);
+            }
         } else if matches!(event, Event::Key(key) if shortcut(*key)) && can_open() {
             self.open();
         } else {
@@ -300,6 +347,9 @@ impl Overview {
     }
 
     fn poll(&mut self) {
+        if let Some(forward) = &mut self.forward {
+            forward.poll();
+        }
         if let Some(reply) = &mut self.reply {
             reply.poll();
         }
@@ -372,6 +422,13 @@ impl Overview {
     pub(super) fn frame(&mut self, cols: u16, rows: u16) -> Option<String> {
         self.poll();
         if let Some(thread) = &mut self.thread {
+            if let Some(forward) = self
+                .forward
+                .as_ref()
+                .filter(|forward| forward.visible() && forward.applies(&thread.target))
+            {
+                return Some(forward.frame(cols, rows));
+            }
             if let Some(participants) = &mut thread.participants {
                 return Some(participants.frame(
                     thread.target.source.destination(),
@@ -415,7 +472,32 @@ impl Overview {
             {
                 extra.push("p participants".into());
             }
-            return Some(thread.frame(cols.into(), rows.into(), self.thread_job.is_some(), extra));
+            let can_forward = !show_reply
+                && self.thread_job.is_none()
+                && self
+                    .inbox
+                    .as_ref()
+                    .is_some_and(|inbox| inbox.supports_direct_reply())
+                && self
+                    .forward
+                    .as_ref()
+                    .is_none_or(|forward| !forward.in_flight() || forward.applies(&thread.target))
+                && thread
+                    .result
+                    .as_ref()
+                    .and_then(|result| result.as_ref().ok())
+                    .is_some_and(|page| {
+                        page.messages
+                            .iter()
+                            .any(|message| message.receipt_of.is_none())
+                    });
+            return Some(thread.frame(
+                cols.into(),
+                rows.into(),
+                self.thread_job.is_some(),
+                extra,
+                can_forward,
+            ));
         }
         let view = self.view.as_mut()?;
         Some(view.frame(cols, rows, self.job.is_some()))
@@ -528,7 +610,14 @@ impl Thread {
         self.older_error = None;
     }
 
-    fn frame(&mut self, width: usize, height: usize, loading: bool, extra: Vec<String>) -> String {
+    fn frame(
+        &mut self,
+        width: usize,
+        height: usize,
+        loading: bool,
+        extra: Vec<String>,
+        can_forward: bool,
+    ) -> String {
         let title = format!(
             "Thread · {}",
             source_label(self.target.source.destination())
@@ -557,7 +646,11 @@ impl Thread {
         self.offset = self.offset.min(content.len().saturating_sub(room));
         let mut lines = vec![plain_row(&title, width)];
         lines.extend(content.into_iter().skip(self.offset).take(room));
-        let control = "↑↓ scroll · Esc Chat list";
+        let control = if can_forward {
+            "↑↓ scroll · Esc Chat list · f forward"
+        } else {
+            "↑↓ scroll · Esc Chat list"
+        };
         let footer = match (self.before_seq(), loading, &self.older_error) {
             (Some(_), true, _) => format!("{control} · Loading older…"),
             (Some(_), false, Some(error)) => {
