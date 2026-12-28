@@ -128,11 +128,11 @@ impl ListedSession {
 }
 
 impl RemoteNodeSnapshot {
-    pub(crate) fn catalog_is_current(&self) -> bool {
+    pub fn catalog_is_current(&self) -> bool {
         self.state == RemoteState::Reachable && !self.expired && self.listed_sessions.is_some()
     }
 
-    pub(crate) fn remote_leader(&self, name: &str, instance: &str) -> Option<&RemoteTeamLeader> {
+    pub fn remote_leader(&self, name: &str, instance: &str) -> Option<&RemoteTeamLeader> {
         let ObservedSession::Current(index) = self.session_state(name, instance) else {
             return None;
         };
@@ -143,7 +143,7 @@ impl RemoteNodeSnapshot {
             .as_ref()
     }
 
-    pub(crate) fn session_state(&self, name: &str, instance_id: &str) -> ObservedSession {
+    pub fn session_state(&self, name: &str, instance_id: &str) -> ObservedSession {
         let Some(rows) = self
             .listed_sessions
             .as_ref()
