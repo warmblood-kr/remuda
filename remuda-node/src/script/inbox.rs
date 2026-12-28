@@ -2,7 +2,7 @@
 
 use mlua::{Function, Lua, Table, Value};
 use remuda_core::workspace::{
-    inbox::{DirectReplyAction, GroupRecipient, InboxOp, RecipientRole},
+    inbox::{DirectReplyAction, GroupRecipient, GroupReplyAction, InboxOp, RecipientRole},
     schedule::ScheduleOp,
 };
 
@@ -68,9 +68,8 @@ fn valid_group_recipients(recipients: &[GroupRecipient]) -> bool {
             .any(|recipient| recipient.role == RecipientRole::To)
 }
 
-pub(super) fn validate(operation: &InboxOp) -> Result<(), String> {
-    let valid = match operation {
-        InboxOp::ScheduledMail { operation } => return operation.validate(),
+fn valid_scoped_reply(operation: &InboxOp) -> bool {
+    match operation {
         InboxOp::DirectReply { target, action } => {
             valid_identity(&target.source)
                 && valid_identity(&target.operator_id)
@@ -84,6 +83,29 @@ pub(super) fn validate(operation: &InboxOp) -> Result<(), String> {
                         valid_body(text)
                     }
                 }
+        }
+        InboxOp::GuardedGroupReply { target, action } => {
+            valid_identity(&target.source)
+                && valid_identity(&target.operator_id)
+                && valid_identity(&target.thread_id)
+                && valid_identity(&target.message_id)
+                && match action {
+                    GroupReplyAction::Prepare => true,
+                    GroupReplyAction::Submit { text, audience }
+                    | GroupReplyAction::Confirm { text, audience } => {
+                        valid_body(text) && !audience.is_empty() && audience.len() <= BODY_LIMIT
+                    }
+                }
+        }
+        _ => false,
+    }
+}
+
+pub(super) fn validate(operation: &InboxOp) -> Result<(), String> {
+    let valid = match operation {
+        InboxOp::ScheduledMail { operation } => return operation.validate(),
+        InboxOp::DirectReply { .. } | InboxOp::GuardedGroupReply { .. } => {
+            valid_scoped_reply(operation)
         }
         InboxOp::SessionInbox {
             session,
@@ -236,12 +258,17 @@ pub(super) fn validate_paired_id(operation: &InboxOp, id: Option<&str>) -> Resul
             return Err("schedule request ID does not match creation ID".into());
         }
     }
-    if let InboxOp::DirectReply { action, .. } = operation {
-        if id.is_none() != matches!(action, DirectReplyAction::Prepare)
-            || id.is_some_and(|id| id.starts_with("butler_mcp_"))
-        {
-            return Err("invalid direct reply request ID".into());
+    let prepare_reply = match operation {
+        InboxOp::DirectReply { action, .. } => Some(matches!(action, DirectReplyAction::Prepare)),
+        InboxOp::GuardedGroupReply { action, .. } => {
+            Some(matches!(action, GroupReplyAction::Prepare))
         }
+        _ => None,
+    };
+    if prepare_reply.is_some_and(|prepare| {
+        id.is_none() != prepare || id.is_some_and(|id| id.starts_with("butler_mcp_"))
+    }) {
+        return Err("invalid scoped reply request ID".into());
     }
     match id {
         Some(value)

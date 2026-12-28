@@ -87,6 +87,11 @@ pub enum InboxOp {
         target: DirectReplyTarget,
         action: DirectReplyAction,
     },
+    /// A Native reply bound to an exact authoritative group audience.
+    GuardedGroupReply {
+        target: GroupReplyTarget,
+        action: GroupReplyAction,
+    },
     SendMany {
         recipients: Vec<GroupRecipient>,
         text: String,
@@ -155,6 +160,23 @@ pub enum DirectReplyAction {
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct GroupReplyTarget {
+    pub source: String,
+    pub operator_id: String,
+    pub thread_id: String,
+    pub message_id: String,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "mode", rename_all = "snake_case", deny_unknown_fields)]
+pub enum GroupReplyAction {
+    Prepare,
+    Submit { text: String, audience: String },
+    Confirm { text: String, audience: String },
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct GroupRecipient {
     pub session: String,
     pub instance_id: String,
@@ -189,6 +211,15 @@ pub struct ThreadMember {
 }
 
 impl InboxOp {
+    /// Replies that require the Native scoped caller and an explicit source.
+    pub fn native_reply_source(&self) -> Option<&str> {
+        match self {
+            Self::DirectReply { target, .. } => Some(&target.source),
+            Self::GuardedGroupReply { target, .. } => Some(&target.source),
+            _ => None,
+        }
+    }
+
     pub fn is_write(&self) -> bool {
         match self {
             Self::SessionInbox { .. }
@@ -199,6 +230,9 @@ impl InboxOp {
             | Self::ReplyEvents { .. }
             | Self::ThreadRoster { .. } => false,
             Self::DirectReply { action, .. } => matches!(action, DirectReplyAction::Submit { .. }),
+            Self::GuardedGroupReply { action, .. } => {
+                matches!(action, GroupReplyAction::Submit { .. })
+            }
             Self::ScheduledMail { operation } => operation.is_write(),
             _ => true,
         }
@@ -218,6 +252,7 @@ impl std::fmt::Debug for InboxOp {
             Self::ReplyEvents { .. } => "InboxOp::ReplyEvents",
             Self::Reply { .. } => "InboxOp::Reply",
             Self::DirectReply { .. } => "InboxOp::DirectReply",
+            Self::GuardedGroupReply { .. } => "InboxOp::GuardedGroupReply",
             Self::SendMany { .. } => "InboxOp::SendMany",
             Self::ReplyAll { .. } => "InboxOp::ReplyAll",
             Self::ReplyMany { .. } => "InboxOp::ReplyMany",

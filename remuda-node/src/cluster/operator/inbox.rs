@@ -465,7 +465,7 @@ impl Home {
         };
         let (local, _) = membership::nodes::load()?.ok_or_else(denied)?;
         if request.home != local.node_fp
-            || (device.is_some() && matches!(request.operation, InboxOp::DirectReply { .. }))
+            || (device.is_some() && request.operation.native_reply_source().is_some())
         {
             return Err(denied());
         }
@@ -484,6 +484,20 @@ impl Home {
                 return Err(denied());
             }
             Ok(InboxAccess::OperatorMailbox(mailbox))
+        };
+        // Serialize a guarded write with supported Native Inbox grant changes.
+        // Use a different file from the membership lock read by the Lua writer.
+        let _grant_guard = if matches!(request.operation, InboxOp::GuardedGroupReply { .. }) {
+            let lock = native_grant::lock()?;
+            let (_, registry) = membership::nodes::load()?.ok_or_else(denied)?;
+            if !registry.authorized_nodes.iter().any(|peer| {
+                peer.node_fp == gateway && peer.state == membership::registry::NodeState::Admitted
+            }) {
+                return Err(denied());
+            }
+            Some(lock)
+        } else {
+            None
         };
         let access = grant()?;
         let dispatch = self
@@ -584,7 +598,7 @@ pub(in crate::cluster) fn route(
     local_relay: impl FnOnce(&[u8], &[u8]) -> io::Result<Vec<u8>>,
 ) -> io::Result<PairedReply> {
     let request: InboxRequest<'_> = serde_json::from_slice(payload)?;
-    if matches!(request.operation, InboxOp::DirectReply { .. }) {
+    if request.operation.native_reply_source().is_some() {
         return Err(denied());
     }
     let (local, _) = membership::nodes::load()?.ok_or_else(denied)?;

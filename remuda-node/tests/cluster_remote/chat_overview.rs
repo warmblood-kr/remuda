@@ -344,3 +344,139 @@ fn older_chat_pages_retry_the_same_origin_without_marking_read() {
     assert!(peer_selected(&tui));
     assert_eq!([sqlite_state(&home), sqlite_state(&peer)], before);
 }
+
+const GUARDED_GROUP_ROOT: &str = "01ARZ3NDEKTSV4RRFFQ69G5F01";
+
+fn seed_group_reply(peer: &Node, invitee: &Node) {
+    let remote = eval_node(
+        invitee,
+        r#"
+      local member=assert(remuda._butler_bus.agents.butler)
+      local peer=assert(remuda._butler_group_peer)
+      local actor=remuda._butler_operator_inbox.selected_member(
+        {session=member.session_name,instance_id=member.instance_id})
+      return remuda.json.encode(peer.wire_address(actor,peer.cluster_nodes()))
+    "#,
+    );
+    eval_node(
+        peer,
+        &format!(
+            r#"
+      local cfg=assert(remuda._butler_managed_threads_config)
+      local store,db=cfg.simple.store,cfg.simple.db
+      local wire=remuda.json.decode({remote:?})
+      local self=cfg.peer.cluster_nodes()
+      local owner=remuda._butler_operator_inbox.configured_owner()
+      local agent=assert(remuda._butler_bus.agents.butler)
+      local active=remuda._butler_operator_inbox.selected_member({{session=agent.session_name,instance_id=agent.instance_id}})
+      local root={GUARDED_GROUP_ROOT:?}
+      local removed={{host='local', kind='session', id=cfg.mail.new_message_id(),
+        session='historical-recipient', alias='historical-recipient', instance_id='retired'}}
+      local scope=self..'/'..root
+      assert(cfg.mail.queue_logical(owner,{{{{address=active,role='to',deliver=false}},
+        {{address=removed,role='to',deliver=false}}}},'PEER_MANAGED_GROUP',
+        {{id=root,subject='Managed group',thread_scope=scope,thread_view=root}}))
+      local state=cfg.membership.new(cfg.peer.wire_address(owner,self),
+        {{cfg.peer.wire_address(active,self),wire}})
+      local pin=state.members[3].address
+      remuda._qa_group_invitation=cfg.mail.new_message_id()
+      state.members[3].pending=remuda._qa_group_invitation
+      -- The ACK is injected after the user reviews. Reply delivery uses real TCP.
+      remuda._qa_group_ack={{node=pin.node, recipients={{{{session=pin.session,instance_id=pin.instance_id,
+        status='accepted',recipient_id=pin.id}}}}}}
+      pin.id=nil
+      remuda._qa_group_removed=removed.id
+      assert(cfg.mail.queue_logical(owner,{{{{address=cfg.peer.local_address(pin,self),role='to',deliver=false}}}},
+        'PENDING_INVITATION',{{id=remuda._qa_group_invitation,subject='Invite',
+          thread_scope=scope,thread_view=root,jobs={{{{node=pin.node,payload='fixture'}}}},
+          thread_head={{scope=scope,previous_revision=0,state=remuda.json.encode(state)}}}}))
+      assert(db:exec('UPDATE peer_group_outbox SET next_attempt=9999999999 WHERE message_id=?',
+        {{remuda._qa_group_invitation}}))
+      local hook=remuda._butler_paired_inbox
+      remuda._qa_group_submissions=0
+      remuda._butler_paired_inbox=function(request,...)
+        local result=hook(request,...)
+        if request.kind=='guarded_group_reply' and request.action.mode=='submit' then
+          remuda._qa_group_submissions=remuda._qa_group_submissions+1
+          if result.group=='confirmed' then error('simulated loss of response after commit',0) end
+        end
+        return result
+      end
+    "#
+        ),
+    );
+}
+
+#[test]
+#[ignore = "requires real Butler mod in REMUDA_BUTLER_MAIL_TEST_REPO"]
+fn guarded_group_reply_requires_source_and_current_native_grant() {
+    let repo = PathBuf::from(std::env::var_os("REMUDA_BUTLER_MAIL_TEST_REPO").unwrap());
+    let home = operator_node("group-grant-home");
+    let peer = operator_node("group-grant-peer");
+    admit_pair(&home, &peer);
+    let listener = Listener::start(&peer);
+    point_client_at(&home, &peer, &listener);
+    boot_paired_inline_butler(&home, &repo, "sleep 120");
+    boot_paired_inline_butler(&peer, &repo, "sleep 120");
+    seed_group_reply(&peer, &home);
+    assert_group_reply_rechecks_grant(&peer, &home);
+}
+
+fn assert_group_reply_rechecks_grant(peer: &Node, home: &Node) {
+    use remuda::workspace::inbox::{Inbox, NativeInbox};
+    use remuda_core::workspace::{
+        cluster_inbox::WorkspaceInboxOp,
+        inbox::{GroupReplyAction, GroupReplyTarget, InboxOp},
+    };
+    let source = peer.fingerprint();
+    let target = GroupReplyTarget {
+        source: source.clone(),
+        operator_id: INBOX_TEST_OWNER.into(),
+        thread_id: GUARDED_GROUP_ROOT.into(),
+        message_id: GUARDED_GROUP_ROOT.into(),
+    };
+    let port = NativeInbox::new(&remuda::daemon::socket_path_in(&home.runtime, &home.name));
+    let invoke = |call_source, action, id: Option<&str>| {
+        port.workspace_inbox(&WorkspaceInboxOp::Scoped {
+            source: Some(call_source),
+            operation: InboxOp::GuardedGroupReply {
+                target: target.clone(),
+                action,
+            },
+            request_id: id.map(str::to_owned),
+        })
+        .unwrap()
+    };
+    let Response::Value(prepared) = invoke(source.clone(), GroupReplyAction::Prepare, None) else {
+        panic!("approved source did not prepare");
+    };
+    let audience = serde_json::from_str::<serde_json::Value>(&prepared).unwrap()["value"]
+        ["audience"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let before = sqlite_state(peer);
+    assert!(matches!(
+        invoke(home.fingerprint(), GroupReplyAction::Prepare, None),
+        Response::Error(_)
+    ));
+    let revoked = peer
+        .command()
+        .args(["cluster", "inbox", "revoke", &home.fingerprint()])
+        .output()
+        .unwrap();
+    assert!(revoked.status.success(), "{revoked:?}");
+    let response = invoke(
+        source,
+        GroupReplyAction::Submit {
+            text: "POST_REVOKE".into(),
+            audience,
+        },
+        Some("after-revoke"),
+    );
+    if let Response::Value(value) = response {
+        let result: serde_json::Value = serde_json::from_str(&value).unwrap();
+        assert_ne!(result["value"]["group"], "confirmed");
+    }
+    assert_eq!(sqlite_state(peer), before);
+}
