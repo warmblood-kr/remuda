@@ -7,7 +7,7 @@ use remuda_core::{
     workspace::inbox::InboxOp,
 };
 use serde::Deserialize;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -31,6 +31,7 @@ struct ThreadQuery {
     workspace_id: String,
     thread_id: String,
     before_seq: Option<u64>,
+    after_seq: Option<u64>,
 }
 
 #[derive(Deserialize)]
@@ -149,7 +150,7 @@ impl Connector {
                 node: None,
                 thread_id: Some(query.thread_id),
                 before_seq: query.before_seq,
-                after_seq: None,
+                after_seq: query.after_seq,
             },
             None,
         )
@@ -265,21 +266,41 @@ fn tools() -> Vec<Value> {
         json!({"type":"string","description":"Task, context, or follow-up in the user's words."});
     let thread_id = json!({"type":"string","description":"The original message_id returned when the task was accepted."});
     vec![
-        descriptor("butler_workspace_status",
+        descriptor(
+            "butler_workspace_status",
             "Get Butler and inbox availability on this node. Keep the workspace_id and use the current butler_instance for new tasks.",
-            json!({}), &[], true),
-        descriptor("butler_submit_task",
+            json!({}),
+            &[],
+            true,
+        ),
+        descriptor(
+            "butler_submit_task",
             "Hand a request to the local Butler inbox. Accepted means stored, not started. Reuse every argument when retrying.",
             json!({"workspace_id": workspace_id, "request_id": request_id, "butler_instance": instance, "text": text}),
-            &["workspace_id", "request_id", "butler_instance", "text"], false),
-        descriptor("butler_task_thread",
+            &["workspace_id", "request_id", "butler_instance", "text"],
+            false,
+        ),
+        descriptor(
+            "butler_task_thread",
             "Read a ChatGPT Butler task and Butler's direct operator reports. Accepted is an inbox receipt. Use previous_before_seq for an older page.",
-            json!({"workspace_id": workspace_id, "thread_id": thread_id, "before_seq":{"type":"integer","minimum":1}}),
-            &["workspace_id", "thread_id"], true),
-        descriptor("butler_follow_up",
+            json!({"workspace_id": workspace_id, "thread_id": thread_id,
+                "before_seq":{"type":"integer","minimum":1}, "after_seq":{"type":"integer","minimum":0}}),
+            &["workspace_id", "thread_id"],
+            true,
+        ),
+        descriptor(
+            "butler_follow_up",
             "Add a message to a ChatGPT Butler task thread. Reuse every argument when retrying.",
             json!({"workspace_id": workspace_id, "thread_id": thread_id, "request_id": request_id, "butler_instance": instance, "text": text}),
-            &["workspace_id", "thread_id", "request_id", "butler_instance", "text"], false),
+            &[
+                "workspace_id",
+                "thread_id",
+                "request_id",
+                "butler_instance",
+                "text",
+            ],
+            false,
+        ),
     ]
 }
 
