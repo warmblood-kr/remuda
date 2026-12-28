@@ -586,3 +586,149 @@ fn assert_group_reply_delivery(peer: &Node, home: &Node, timeout: Duration) {
         ) == "delivered"
     });
 }
+
+#[test]
+#[ignore = "requires real Butler mod in REMUDA_BUTLER_MAIL_TEST_REPO"]
+fn f8_forward_confirms_only_the_exact_source_after_response_loss() {
+    let repo = PathBuf::from(std::env::var_os("REMUDA_BUTLER_MAIL_TEST_REPO").unwrap());
+    let home = operator_node("forward-home");
+    let peer = operator_node("forward-peer");
+    admit_pair(&home, &peer);
+    let peer_listener = Listener::start(&peer);
+    let home_listener = Listener::start(&home);
+    point_client_at(&home, &peer, &peer_listener);
+    point_client_at(&peer, &home, &home_listener);
+    boot_paired_inline_butler(&home, &repo, "sleep 120");
+    boot_paired_inline_butler(&peer, &repo, "sleep 120");
+    inbox_seed(&home, "HOME_COLLISION", 1, false);
+    inbox_seed(&peer, "PEER_FORWARD_ORIGINAL", 1, false);
+    eval_node(
+        &peer,
+        r#"
+        local run = remuda._butler_paired_inbox
+        remuda._qa_forward_calls = 0
+        remuda._butler_paired_inbox = function(request, ...)
+          local receipt = run(request, ...)
+          if request.kind == 'scoped_forward' and request.action.mode == 'submit' then
+            remuda._qa_forward_calls = remuda._qa_forward_calls + 1
+            assert(receipt.message_id)
+            error('fixture lost successful Forward response')
+          end
+          return receipt
+        end
+        remuda._qa_forward_transport = remuda.cluster._peer_inbox_start
+        remuda.cluster._peer_inbox_start = function() return nil end
+        "#,
+    );
+    let peer_id = peer.fingerprint();
+    let label = remuda::cluster::membership::addressing::node_label(&peer_id);
+    let timeout = Duration::from_secs(15);
+    let mut tui = overview_tui(&home, Some(&format!("{label}/butler")));
+    tui.wait_for("Remuda >", timeout);
+    tui.writer.write_all(b"\x1c\x1b[19~").unwrap();
+    tui.wait_for("HOME_COLLISION", timeout);
+    tui.wait_for("PEER_FORWARD_ORIGINAL", timeout);
+    tui_select(&mut tui, "PEER_FORWARD_ORIGINAL");
+    tui.writer.write_all(b"\r").unwrap();
+    tui.wait_for("f forward", timeout);
+    let before = sqlite_state(&peer);
+    tui.writer.write_all(b"f\r\x1b").unwrap();
+    tui.wait_for("f forward", timeout);
+    assert_eq!(sqlite_state(&peer), before);
+    tui.writer.write_all(b"f\r").unwrap();
+    let home_label = remuda::cluster::membership::addressing::node_label(&home.fingerprint());
+    tui.wait_for(&home_label, timeout);
+    tui.wait_for(&label, timeout);
+    tui_select(&mut tui, &home_label);
+    tui.writer.write_all(b"t").unwrap();
+    tui.wait_for(&format!("To  butler · {home_label}"), timeout);
+    tui_select(&mut tui, &label);
+    tui.writer.write_all(b"c\r").unwrap();
+    tui.wait_for("Optional note", timeout);
+    tui.writer.write_all(b"Forward evidence\r").unwrap();
+    tui.wait_for("Forward unconfirmed", timeout);
+    tui.writer.write_all(b"\rc").unwrap();
+    tui.wait_for("Forward saved · remote delivery queued", timeout);
+
+    let id = inspect_forward(&peer, &home.fingerprint());
+    eval_node(
+        &peer,
+        "remuda.cluster._peer_inbox_start = remuda._qa_forward_transport",
+    );
+    wait_for(
+        "mail reaches the actual remote To recipient",
+        timeout,
+        || {
+            let received = eval_node(
+                &home,
+                &format!(
+                    r#"
+            local agent = assert(remuda._butler_bus.agents.butler)
+            local mail = remuda._butler_mail
+            local row = mail.operator_message(agent.id, {id:?})
+            assert(mail.operator_message({INBOX_TEST_OWNER:?},{GUARDED_GROUP_ROOT:?}).body == 'HOME_COLLISION-1')
+            if not row then return 'waiting' end
+            assert(row.body == 'Forward evidence\n\nPEER_FORWARD_ORIGINAL-1')
+            return 'received'
+            "#
+                ),
+            );
+            received == "received"
+        },
+    );
+    wait_for(
+        "source observes remote recipient acknowledgement",
+        timeout,
+        || {
+            eval_node(&peer, &format!(
+            "local _, status = next(remuda._butler_group_peer.delivery_states({id:?})[{:?}]); return status or 'queued'",
+            home.fingerprint(),
+        )) == "accepted"
+        },
+    );
+}
+
+fn tui_select(tui: &mut RemoteTui, label: &str) {
+    let screen = tui.screen_text();
+    let lines = screen.lines().collect::<Vec<_>>();
+    let selected = lines.iter().position(|line| line.starts_with('›')).unwrap();
+    let target = lines
+        .iter()
+        .position(|line| line.contains(label) && (line.starts_with(' ') || line.starts_with('›')))
+        .unwrap();
+    let key: &[u8] = if selected < target {
+        b"\x1b[B"
+    } else {
+        b"\x1b[A"
+    };
+    for _ in 0..selected.abs_diff(target) {
+        tui.writer.write_all(key).unwrap();
+    }
+}
+
+fn inspect_forward(peer: &Node, home: &str) -> String {
+    eval_node(
+        peer,
+        &format!(
+            r#"
+        local cfg = remuda._butler_operator_mail_config
+        local mail, db = cfg.mail, cfg.simple.db
+        local owner, original = {INBOX_TEST_OWNER:?}, {GUARDED_GROUP_ROOT:?}
+        local body = 'Forward evidence\n\nPEER_FORWARD_ORIGINAL-1'
+        local rows = assert(db:query('SELECT message_id FROM simple_messages WHERE body=?', {{body}}))
+        assert(#rows == 1 and remuda._qa_forward_calls == 1)
+        local id = rows[1].message_id
+        local envelope = remuda.json.decode(assert(mail.operator_message(owner, id)).envelope)
+        assert(envelope.forward_of == original and not envelope.in_reply_to)
+        assert(#envelope.to == 1 and envelope.to[1].host == 'cluster:' .. {home:?})
+        assert(#envelope.cc == 1 and envelope.cc[1].host == 'local')
+        assert(mail.operator_message(remuda._butler_bus.agents.butler.id, id).body == body)
+        assert(mail.operator_message(owner, original).body == 'PEER_FORWARD_ORIGINAL-1')
+        assert(assert(db:query('SELECT count(*) AS n FROM operator_requests'))[1].n == 1)
+        local jobs = cfg.simple.store.peer_group_outcomes(db, id)
+        assert(#jobs == 1 and not jobs[1].ack)
+        return id
+        "#
+        ),
+    )
+}
