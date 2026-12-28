@@ -104,6 +104,7 @@ impl WorkspaceInboxOp {
             InboxOp::List { .. }
                 | InboxOp::Send { .. }
                 | InboxOp::Reply { .. }
+                | InboxOp::DirectReply { .. }
                 | InboxOp::SendMany { .. }
                 | InboxOp::ReplyMany { .. }
                 | InboxOp::Forward { .. }

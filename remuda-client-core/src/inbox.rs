@@ -32,6 +32,10 @@ pub trait Inbox: Send + Sync {
         ))
     }
 
+    fn supports_direct_reply(&self) -> bool {
+        false
+    }
+
     fn supports_attachments(&self) -> bool {
         false
     }
@@ -266,6 +270,8 @@ pub struct Recipient {
 
 #[derive(Clone, PartialEq, Eq, Deserialize, Serialize)]
 pub struct Sender {
+    #[serde(default, skip_serializing)]
+    pub id: Option<String>,
     pub alias: String,
     pub kind: Option<String>,
     pub host: Option<String>,

@@ -4112,7 +4112,7 @@ fn run_node_port<P: SessionPort + ?Sized>(
         }
         selection_moved = false;
         let event = crossterm::event::read()?;
-        if showing_overview && overview.handle(&event, || false) {
+        if showing_overview && overview.handle(&event, &ui.keymap, || false) {
             force_refresh = true;
             continue;
         }
@@ -4137,7 +4137,7 @@ fn run_node_port<P: SessionPort + ?Sized>(
             force_refresh = true;
             continue;
         }
-        if overview.handle(&event, || ui.overview_available()) {
+        if overview.handle(&event, &ui.keymap, || ui.overview_available()) {
             continue;
         }
         let action = match event {

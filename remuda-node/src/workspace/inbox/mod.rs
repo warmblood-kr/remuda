@@ -38,6 +38,10 @@ impl Inbox for NativeInbox {
         true
     }
 
+    fn supports_direct_reply(&self) -> bool {
+        true
+    }
+
     fn supports_attachments(&self) -> bool {
         true
     }

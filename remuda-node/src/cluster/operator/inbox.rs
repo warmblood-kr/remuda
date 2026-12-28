@@ -464,7 +464,9 @@ impl Home {
             Relay::Native(relay) => (relay.request, None),
         };
         let (local, _) = membership::nodes::load()?.ok_or_else(denied)?;
-        if request.home != local.node_fp {
+        if request.home != local.node_fp
+            || (device.is_some() && matches!(request.operation, InboxOp::DirectReply { .. }))
+        {
             return Err(denied());
         }
         let gateway = fingerprint(gateway_key);
@@ -582,6 +584,9 @@ pub(in crate::cluster) fn route(
     local_relay: impl FnOnce(&[u8], &[u8]) -> io::Result<Vec<u8>>,
 ) -> io::Result<PairedReply> {
     let request: InboxRequest<'_> = serde_json::from_slice(payload)?;
+    if matches!(request.operation, InboxOp::DirectReply { .. }) {
+        return Err(denied());
+    }
     let (local, _) = membership::nodes::load()?.ok_or_else(denied)?;
     if let Some(owner) = owner.filter(|_| request.home == local.node_fp) {
         return owner.reply_to_owner(request);
