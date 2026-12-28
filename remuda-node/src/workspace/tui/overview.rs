@@ -846,6 +846,7 @@ fn source_label(origin: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use remuda_core::{protocol::Response, workspace::inbox::InboxOp};
 
     #[test]
     fn leaving_a_pending_older_page_preserves_the_overview() {
@@ -879,43 +880,41 @@ mod tests {
         assert_eq!((view.unread, view.offset, view.selected), (true, 3, 5));
     }
 
+    struct RosterConnection(mpsc::Sender<(WorkspaceInboxOp, mpsc::Sender<Response>)>);
+    impl Inbox for RosterConnection {
+        fn supports(&self, _: &remuda_client_core::inbox::Selection) -> bool {
+            true
+        }
+
+        fn supports_thread_roster(&self) -> bool {
+            true
+        }
+
+        fn request(&self, _: InboxOp) -> io::Result<Response> {
+            panic!("participants must not use an implicit mailbox");
+        }
+
+        fn workspace_inbox(&self, op: &WorkspaceInboxOp) -> io::Result<Response> {
+            let (sender, answer) = mpsc::channel();
+            self.0.send((op.clone(), sender)).unwrap();
+            Ok(answer.recv().unwrap())
+        }
+    }
+
+    fn group_message(id: &str, source: &str) -> Message {
+        let mut message: Message = serde_json::from_value(serde_json::json!({
+            "message_id": id, "thread_id": "thread", "subject": "Hello",
+            "from": {"alias": "agent"}, "created_at": "2026-12-28T00:00:00Z",
+            "text": "", "is_read": false,
+            "recipients": [{"role": "to", "address": {"alias": "operator"}}]
+        }))
+        .unwrap();
+        message.source = Some(InboxSource::local(source.to_owned()));
+        message
+    }
+
     #[test]
     fn participants_reuses_the_exact_source_and_keeps_the_thread_on_back() {
-        use remuda_core::{protocol::Response, workspace::inbox::InboxOp};
-
-        struct RosterConnection(mpsc::Sender<(WorkspaceInboxOp, mpsc::Sender<Response>)>);
-        impl Inbox for RosterConnection {
-            fn supports(&self, _: &remuda_client_core::inbox::Selection) -> bool {
-                true
-            }
-
-            fn supports_thread_roster(&self) -> bool {
-                true
-            }
-
-            fn request(&self, _: InboxOp) -> io::Result<Response> {
-                panic!("participants must not use an implicit mailbox");
-            }
-
-            fn workspace_inbox(&self, op: &WorkspaceInboxOp) -> io::Result<Response> {
-                let (sender, answer) = mpsc::channel();
-                self.0.send((op.clone(), sender)).unwrap();
-                Ok(answer.recv().unwrap())
-            }
-        }
-
-        fn group_message(id: &str, source: &str) -> Message {
-            let mut message: Message = serde_json::from_value(serde_json::json!({
-                "message_id": id, "thread_id": "thread", "subject": "Hello",
-                "from": {"alias": "agent"}, "created_at": "2026-12-28T00:00:00Z",
-                "text": "", "is_read": false,
-                "recipients": [{"role": "to", "address": {"alias": "operator"}}]
-            }))
-            .unwrap();
-            message.source = Some(InboxSource::local(source.to_owned()));
-            message
-        }
-
         let (requests, call) = mpsc::channel();
         let mut overview = Overview::new(Some(Arc::new(RosterConnection(requests))));
         overview.view = Some(View::default());
