@@ -4,7 +4,7 @@ use mlua::{Function, Lua, Table, Value};
 use remuda_core::workspace::{
     inbox::{
         DirectReplyAction, ForwardAction, GroupRecipient, GroupReplyAction, GroupReplySubsetIntent,
-        InboxOp, RecipientRole,
+        InboxOp, RecipientRole, ThreadRemovalAction,
     },
     schedule::ScheduleOp,
 };
@@ -99,6 +99,18 @@ fn valid_scoped_operation(operation: &InboxOp) -> bool {
                     }
                 }
         }
+        InboxOp::GuardedThreadRemove { target, action } => {
+            let (ThreadRemovalAction::Submit { intent } | ThreadRemovalAction::Confirm { intent }) =
+                action;
+            valid_identity(&target.source)
+                && valid_identity(&target.operator_id)
+                && valid_identity(&target.thread_id)
+                && valid_identity(&target.message_id)
+                && intent.revision > 0
+                && valid_cursor(intent.revision)
+                && valid_recipient(&intent.recipient)
+                && intent.recipient.role == RecipientRole::To
+        }
         InboxOp::GuardedGroupReply { target, action } => {
             valid_identity(&target.source)
                 && valid_identity(&target.operator_id)
@@ -156,7 +168,8 @@ pub(super) fn validate(operation: &InboxOp) -> Result<(), String> {
         InboxOp::ScheduledMail { operation } => return operation.validate(),
         InboxOp::ScopedForward { .. }
         | InboxOp::DirectReply { .. }
-        | InboxOp::GuardedGroupReply { .. } => valid_scoped_operation(operation),
+        | InboxOp::GuardedGroupReply { .. }
+        | InboxOp::GuardedThreadRemove { .. } => valid_scoped_operation(operation),
         InboxOp::SessionInbox {
             session,
             instance_id,
@@ -316,6 +329,7 @@ pub(super) fn validate_paired_id(operation: &InboxOp, id: Option<&str>) -> Resul
         InboxOp::ScopedForward { action, .. } => Some(matches!(action, ForwardAction::Prepare)),
         InboxOp::DirectReply { action, .. } => Some(matches!(action, DirectReplyAction::Prepare)),
         InboxOp::GuardedGroupReply { action, .. } => Some(action.is_prepare()),
+        InboxOp::GuardedThreadRemove { .. } => Some(false),
         _ => None,
     };
     if prepare.is_some_and(|prepare| {
@@ -475,6 +489,55 @@ pub(super) fn receive_peer(lua: &Lua, payload: &str, source: &str) -> mlua::Resu
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn guarded_removal_is_native_exact_and_confirmation_is_read_only() {
+        use remuda_core::workspace::inbox::{
+            GroupReplyTarget, ThreadRemovalAction, ThreadRemovalIntent,
+        };
+        let target = GroupReplyTarget {
+            source: "exact-origin".into(),
+            operator_id: "operator".into(),
+            thread_id: "root".into(),
+            message_id: "parent".into(),
+        };
+        let mut intent = ThreadRemovalIntent {
+            revision: 7,
+            pending: true,
+            recipient: GroupRecipient {
+                session: "member".into(),
+                instance_id: "instance".into(),
+                node: None,
+                role: RecipientRole::To,
+            },
+        };
+        let check = InboxOp::GuardedThreadRemove {
+            target: target.clone(),
+            action: ThreadRemovalAction::Confirm {
+                intent: intent.clone(),
+            },
+        };
+        assert!(validate(&check).is_ok());
+        assert_eq!(check.native_reply_source(), Some("exact-origin"));
+        assert!(!check.is_write());
+        assert!(validate_paired_id(&check, Some("one-remove")).is_ok());
+        assert!(validate_paired_id(&check, None).is_err());
+        assert!(validate_paired_id(&check, Some("butler_mcp_forbidden")).is_err());
+        let submit = InboxOp::GuardedThreadRemove {
+            target: target.clone(),
+            action: ThreadRemovalAction::Submit {
+                intent: intent.clone(),
+            },
+        };
+        assert!(submit.is_write());
+        assert!(validate(&submit).is_ok());
+        intent.recipient.role = RecipientRole::Cc;
+        assert!(validate(&InboxOp::GuardedThreadRemove {
+            target,
+            action: ThreadRemovalAction::Submit { intent },
+        })
+        .is_err());
+    }
 
     #[test]
     fn selected_group_replies_require_exact_to_recipients_and_compatible_butler() {

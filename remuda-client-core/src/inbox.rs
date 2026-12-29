@@ -9,8 +9,10 @@ use serde::{Deserialize, Serialize};
 use std::io;
 
 mod forward;
+mod removal;
 mod topics;
 mod workspace;
+pub use removal::{GroupRemoval, RemovalOutcome};
 pub use topics::{can_reply_all, group_reply_parent, topics, Topic};
 pub use workspace::{Coverage, WorkspaceHistory, WorkspaceReplyEvents};
 

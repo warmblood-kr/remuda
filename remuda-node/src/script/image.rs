@@ -1039,7 +1039,9 @@ impl Image {
     ) -> Result<String, String> {
         if matches!(
             &operation,
-            InboxOp::GuardedGroupReply { .. } | InboxOp::ScopedForward { .. }
+            InboxOp::GuardedGroupReply { .. }
+                | InboxOp::GuardedThreadRemove { .. }
+                | InboxOp::ScopedForward { .. }
         ) && !matches!(
             &scope,
             Some(ScopedInbox::Paired {

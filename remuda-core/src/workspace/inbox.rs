@@ -128,6 +128,11 @@ pub enum InboxOp {
         text: String,
         recipients: Vec<GroupRecipient>,
     },
+    /// Commit or confirm one reviewed removal at its existing group authority.
+    GuardedThreadRemove {
+        target: GroupReplyTarget,
+        action: ThreadRemovalAction,
+    },
     ThreadRemove {
         message_id: String,
         recipient: GroupRecipient,
@@ -175,6 +180,21 @@ pub struct GroupReplyTarget {
     pub operator_id: String,
     pub thread_id: String,
     pub message_id: String,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "mode", rename_all = "snake_case", deny_unknown_fields)]
+pub enum ThreadRemovalAction {
+    Submit { intent: ThreadRemovalIntent },
+    Confirm { intent: ThreadRemovalIntent },
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ThreadRemovalIntent {
+    pub revision: u64,
+    pub pending: bool,
+    pub recipient: GroupRecipient,
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -339,11 +359,13 @@ impl ThreadMember {
 }
 
 impl InboxOp {
-    /// Replies that require the Native scoped caller and an explicit source.
+    /// Group writes, replies and their checks that require an explicit Native source.
     pub fn native_reply_source(&self) -> Option<&str> {
         match self {
             Self::DirectReply { target, .. } => Some(&target.source),
-            Self::GuardedGroupReply { target, .. } => Some(&target.source),
+            Self::GuardedGroupReply { target, .. } | Self::GuardedThreadRemove { target, .. } => {
+                Some(&target.source)
+            }
             _ => None,
         }
     }
@@ -368,6 +390,9 @@ impl InboxOp {
             | Self::ThreadRoster { .. } => false,
             Self::DirectReply { action, .. } => matches!(action, DirectReplyAction::Submit { .. }),
             Self::GuardedGroupReply { action, .. } => action.is_submission(),
+            Self::GuardedThreadRemove { action, .. } => {
+                matches!(action, ThreadRemovalAction::Submit { .. })
+            }
             Self::ScopedForward { action, .. } => matches!(action, ForwardAction::Submit { .. }),
             Self::ScheduledMail { operation } => operation.is_write(),
             _ => true,
@@ -397,6 +422,7 @@ impl std::fmt::Debug for InboxOp {
             Self::ThreadSend { .. } => "InboxOp::ThreadSend",
             Self::ThreadAdmit { .. } => "InboxOp::ThreadAdmit",
             Self::ThreadRemove { .. } => "InboxOp::ThreadRemove",
+            Self::GuardedThreadRemove { .. } => "InboxOp::GuardedThreadRemove",
             Self::ScheduledMail { .. } => "InboxOp::ScheduledMail",
             Self::ScopedForward { .. } => "InboxOp::ScopedForward",
             Self::Forward { .. } => "InboxOp::Forward",

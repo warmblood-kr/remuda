@@ -830,3 +830,123 @@ fn selected_guarded_group_reply_has_one_recipient_and_read_only_confirmation() {
         assert!(after["rows"].as_array().unwrap().contains(row));
     }
 }
+
+#[test]
+#[ignore = "requires the real Butler mod in REMUDA_BUTLER_MAIL_TEST_REPO"]
+fn guarded_removal_confirms_the_exact_request_after_response_loss() {
+    use remuda::workspace::inbox::{GroupRemoval, NativeInbox, RemovalOutcome};
+    use remuda_core::workspace::inbox::{
+        GroupRecipient, GroupReplyTarget, RecipientRole, ThreadRemovalIntent,
+    };
+
+    let repo = PathBuf::from(std::env::var_os("REMUDA_BUTLER_MAIL_TEST_REPO").unwrap());
+    let authority = operator_node("guarded-remove-origin");
+    let peer = operator_node("guarded-remove-peer");
+    admit_pair(&authority, &peer);
+    point_client_at(&authority, &peer, &Listener::start(&peer));
+    point_client_at(&peer, &authority, &Listener::start(&authority));
+    boot_paired_inline_butler(&authority, &repo, "sleep 120");
+    boot_paired_inline_butler(&peer, &repo, "sleep 120");
+    seed_group_reply(&authority, &peer);
+    let target = GroupReplyTarget {
+        source: authority.fingerprint(),
+        operator_id: INBOX_TEST_OWNER.into(),
+        thread_id: GUARDED_GROUP_ROOT.into(),
+        message_id: GUARDED_GROUP_ROOT.into(),
+    };
+    let peer_instance = eval_node(
+        &peer,
+        "return assert(remuda._butler_bus.agents.butler).instance_id",
+    );
+    let intent = ThreadRemovalIntent {
+        revision: 1,
+        pending: true,
+        recipient: GroupRecipient {
+            role: RecipientRole::To,
+            session: "butler".into(),
+            node: Some(peer.fingerprint()),
+            instance_id: peer_instance,
+        },
+    };
+    let reviewed = GroupRemoval::review(target.clone(), intent.clone()).unwrap();
+    let socket = remuda::daemon::socket_path_in(&authority.runtime, &authority.name);
+    let native = NativeInbox::new(&socket);
+    assert!(matches!(
+        reviewed.confirm(&native),
+        RemovalOutcome::Unconfirmed
+    ));
+    let before = sqlite_state(&authority);
+    eval_node(
+        &authority,
+        r#"
+        local cfg=remuda._butler_managed_threads_config
+        local ack=remuda._qa_group_ack
+        assert(cfg.simple.store.finish_peer_group(cfg.simple.db,remuda._qa_group_invitation,
+          ack.node,remuda.json.encode(ack)))
+        return 'active'
+        "#,
+    );
+    assert!(matches!(reviewed.submit(&native), RemovalOutcome::Stale));
+
+    let active_intent = ThreadRemovalIntent {
+        pending: false,
+        ..intent
+    };
+    let exact = GroupRemoval::review(target.clone(), active_intent.clone()).unwrap();
+    eval_node(
+        &authority,
+        r#"
+        local hook=remuda._butler_paired_inbox
+        remuda._qa_remove_submits=0
+        remuda._butler_paired_inbox=function(request,...)
+          local result=hook(request,...)
+          if request.kind=='guarded_thread_remove' and request.action.mode=='submit' then
+            remuda._qa_remove_submits=remuda._qa_remove_submits+1
+            if result.removal=='committed' then error('isolated lost removal response',0) end
+          end
+          return result
+        end
+        return 'ok'
+        "#,
+    );
+    assert!(matches!(exact.submit(&native), RemovalOutcome::Unconfirmed));
+    assert!(matches!(
+        exact.confirm(&NativeInbox::new(&socket)),
+        RemovalOutcome::Committed { revision: 2 }
+    ));
+    let unrelated = GroupRemoval::review(target, active_intent).unwrap();
+    assert!(matches!(
+        unrelated.confirm(&native),
+        RemovalOutcome::Unconfirmed
+    ));
+    assert_eq!(sqlite_state(&authority), before);
+    assert_eq!(
+        eval_node(&authority, "return tostring(remuda._qa_remove_submits)"),
+        "1"
+    );
+    assert_removed_from_roster(&authority, &peer, &native);
+}
+
+fn assert_removed_from_roster(
+    authority: &Node,
+    peer: &Node,
+    native: &remuda::workspace::inbox::NativeInbox,
+) {
+    use remuda::workspace::inbox::InboxSource;
+    use remuda_core::workspace::inbox::InboxOp;
+
+    let source = InboxSource::local(authority.fingerprint());
+    let removed = remuda::workspace::inbox::Request::Group(InboxOp::ThreadRoster {
+        message_id: GUARDED_GROUP_ROOT.into(),
+    })
+    .read_at(native, &source, None)
+    .unwrap_or_else(|error| panic!("{}", error.message));
+    let remuda::workspace::inbox::Reply::ThreadRoster(roster) = removed else {
+        panic!("expected exact roster");
+    };
+    assert_eq!(roster.revision, 2);
+    assert!(roster
+        .members
+        .iter()
+        .all(|member| member.node != Some(peer.fingerprint())));
+}
