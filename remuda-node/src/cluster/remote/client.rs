@@ -105,6 +105,7 @@ impl ClientTimeouts {
 pub struct ClusterClient {
     clock: Arc<dyn WallClock>,
     timeouts: ClientTimeouts,
+    request_deadline: Option<Instant>,
 }
 
 impl ClusterClient {
@@ -118,6 +119,7 @@ impl ClusterClient {
         Self {
             clock,
             timeouts: timeouts.bounded(),
+            request_deadline: None,
         }
     }
 
@@ -135,6 +137,13 @@ impl ClusterClient {
                 total: timeout,
             },
         )
+        .with_request_deadline(self.request_deadline)
+    }
+
+    /// Cap this peer exchange by the deadline of the request that started it.
+    pub(in crate::cluster) fn with_request_deadline(mut self, deadline: Option<Instant>) -> Self {
+        self.request_deadline = deadline;
+        self
     }
 
     /// Seal and send one allowlisted request to a pinned cluster peer.
@@ -179,7 +188,11 @@ impl ClusterClient {
         payload: &[u8],
         view: bool,
     ) -> Result<Vec<u8>, ClientError> {
-        let deadline = Instant::now() + self.timeouts.total;
+        let own_deadline = Instant::now() + self.timeouts.total;
+        let deadline = self
+            .request_deadline
+            .map_or(own_deadline, |limit| own_deadline.min(limit));
+        remaining(deadline)?;
         frame::reject_low_order_dh(our_static_private, pinned_peer_static)
             .map_err(|_| ClientError::Crypto)?;
         if payload.len() > frame::MAX_REQUEST_PAYLOAD {
@@ -193,8 +206,8 @@ impl ClusterClient {
             .min(self.timeouts.connect)
             .max(Duration::from_millis(1));
         let mut stream = TcpStream::connect_timeout(&peer, connect_timeout).map_err(map_io)?;
-        let remaining_total = remaining(deadline)?;
-        self.exchange(&mut stream, sealed, &body, remaining_total, view)
+        remaining(deadline)?;
+        self.exchange(&mut stream, sealed, &body, deadline, view)
     }
 
     fn exchange(
@@ -202,7 +215,7 @@ impl ClusterClient {
         stream: &mut TcpStream,
         sealed: frame::SealedRequest,
         body: &[u8],
-        watchdog_after: Duration,
+        deadline: Instant,
         view: bool,
     ) -> Result<Vec<u8>, ClientError> {
         let timed_out = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -210,15 +223,21 @@ impl ClusterClient {
         let timer_flag = timed_out.clone();
         let (done_tx, done_rx) = std::sync::mpsc::channel();
         let watchdog = std::thread::spawn(move || {
-            if done_rx.recv_timeout(watchdog_after).is_err() {
+            if done_rx
+                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                .is_err()
+            {
                 timer_flag.store(true, std::sync::atomic::Ordering::SeqCst);
                 let _ = timer_stream.shutdown(Shutdown::Both);
             }
         });
         let result = self.exchange_inner(stream, sealed, body, view);
+        let past_limit = self
+            .request_deadline
+            .is_some_and(|limit| Instant::now() >= limit);
         let _ = done_tx.send(());
         let _ = watchdog.join();
-        if timed_out.load(std::sync::atomic::Ordering::SeqCst) {
+        if timed_out.load(std::sync::atomic::Ordering::SeqCst) || past_limit {
             Err(ClientError::Timeout)
         } else {
             result

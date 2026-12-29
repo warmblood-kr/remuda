@@ -18,7 +18,7 @@ use std::{
     io::{self, Read},
     path::{Path, PathBuf},
     sync::Arc,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 mod native_grant;
@@ -329,7 +329,7 @@ pub(crate) fn native_routes_for(home: &str) -> io::Result<InboxRoutes> {
 }
 
 fn discover_native(home: &str) -> io::Result<()> {
-    match relay_to_peer(home, &[RELAY, DISCOVER_NATIVE].concat(), false)? {
+    match relay_to_peer(home, &[RELAY, DISCOVER_NATIVE].concat(), false, None)? {
         PairedReply::Outcome(Response::Ok) => Ok(()),
         PairedReply::Outcome(Response::Error(reason)) if reason == denied().to_string() => {
             Err(denied())
@@ -601,6 +601,7 @@ pub(in crate::cluster) fn route(
     payload: &[u8],
     owner: Option<&Home>,
     local_relay: impl FnOnce(&[u8], &[u8]) -> io::Result<Vec<u8>>,
+    deadline: Option<Instant>,
 ) -> io::Result<PairedReply> {
     let request: InboxRequest<'_> = serde_json::from_slice(payload)?;
     if request.operation.native_reply_source().is_some()
@@ -634,14 +635,14 @@ pub(in crate::cluster) fn route(
                 let bytes = local_relay(&forwarded, &local.static_pubkey)?;
                 serde_json::from_slice(&bytes).map(PairedReply::Outcome)?
             } else {
-                relay_to_peer(home, &forwarded, false)?
+                relay_to_peer(home, &forwarded, false, deadline)?
             }
         }
         PairedRoute::OwnerPeer => {
             if matches!(request.operation, InboxOp::ScheduledMail { .. }) {
                 return Err(denied());
             }
-            relay_native_request(request)?
+            relay_native_request(request, deadline)?
         }
     };
     if allowed_route() != Some(access) {
@@ -655,6 +656,7 @@ pub(crate) fn route_native(
     home: &str,
     operation: InboxOp,
     request_id: Option<&str>,
+    deadline: Option<Instant>,
 ) -> io::Result<Response> {
     if matches!(operation, InboxOp::ButlerTaskResult { .. }) {
         return Err(denied());
@@ -664,11 +666,14 @@ pub(crate) fn route_native(
         return Err(denied());
     }
     let write = operation.is_write();
-    let reply = relay_native_request(InboxRequest {
-        home,
-        operation,
-        request_id,
-    })?;
+    let reply = relay_native_request(
+        InboxRequest {
+            home,
+            operation,
+            request_id,
+        },
+        deadline,
+    )?;
     if !allowed() {
         return Err(denied());
     }
@@ -682,11 +687,14 @@ pub(crate) fn route_native(
     }
 }
 
-fn relay_native_request(request: InboxRequest<'_>) -> io::Result<PairedReply> {
+fn relay_native_request(
+    request: InboxRequest<'_>,
+    deadline: Option<Instant>,
+) -> io::Result<PairedReply> {
     let home = request.home;
     let write = request.operation.is_write();
     let forwarded = encode_relay(&NativeRelayRequest { request })?;
-    relay_to_peer(home, &forwarded, write)
+    relay_to_peer(home, &forwarded, write, deadline)
 }
 
 fn encode_relay(request: &impl Serialize) -> io::Result<Vec<u8>> {
@@ -705,11 +713,13 @@ fn relay_to_peer(
     home: &str,
     forwarded: &[u8],
     uncertain_on_bad_ack: bool,
+    deadline: Option<Instant>,
 ) -> io::Result<PairedReply> {
     let peer = membership::addressing::resolve_target(home, None)?;
     let private = identity::load_static_private_key()?;
     match ClusterClient::system()
         .with_request_timeout(TIMEOUT)
+        .with_request_deadline(deadline)
         .request_payload(
             peer.address,
             &peer.pinned_static_key,

@@ -41,22 +41,29 @@ pub(crate) fn local(image: &Image, caller: CallerContext, request: WorkspaceInbo
     }
     let result = (|| {
         let (local, sources) = inbox::native_workspace_sources()?;
-        Ok::<_, io::Error>(execute(image, request, sources, Some(&local), |call| {
-            if call.source == local {
-                return Ok(image
-                    .paired_inbox(
-                        call.operation.clone(),
-                        inbox::configured_owner_mailbox()?,
-                        call.request_id.as_deref(),
-                    )
-                    .map_or_else(Response::error, Response::Value));
-            }
-            inbox::route_native(
-                &call.source,
-                call.operation.clone(),
-                call.request_id.as_deref(),
-            )
-        }))
+        Ok::<_, io::Error>(execute(
+            image,
+            request,
+            sources,
+            Some(&local),
+            |call, deadline| {
+                if call.source == local {
+                    return Ok(image
+                        .paired_inbox(
+                            call.operation.clone(),
+                            inbox::configured_owner_mailbox()?,
+                            call.request_id.as_deref(),
+                        )
+                        .map_or_else(Response::error, Response::Value));
+                }
+                inbox::route_native(
+                    &call.source,
+                    call.operation.clone(),
+                    call.request_id.as_deref(),
+                    deadline,
+                )
+            },
+        ))
     })();
     result.unwrap_or_else(|error| Response::error(error.to_string()))
 }
@@ -79,13 +86,13 @@ pub(super) fn paired(
         request,
         routes.destinations,
         routes.legacy_home.as_deref(),
-        |call| {
+        |call, deadline| {
             let payload = serde_json::to_vec(&inbox::InboxRequest {
                 home: &call.source,
                 operation: call.operation.clone(),
                 request_id: call.request_id.as_deref(),
             })?;
-            match inbox::route(key, &payload, owner, relay)? {
+            match inbox::route(key, &payload, owner, relay, deadline)? {
                 inbox::PairedReply::Outcome(response) => Ok(response),
                 inbox::PairedReply::HomeConnectionLost => Ok(Response::Uncertain),
             }
@@ -211,7 +218,7 @@ fn execute(
     mut request: WorkspaceInboxOp,
     mut sources: Vec<String>,
     default_home: Option<&str>,
-    dispatch: impl Fn(&Call) -> io::Result<Response> + Sync,
+    dispatch: impl Fn(&Call, Option<Instant>) -> io::Result<Response> + Sync,
 ) -> Response {
     let only = match &request {
         WorkspaceInboxOp::History { only_sources, .. }
@@ -262,7 +269,7 @@ fn execute(
             | WorkspaceInboxOp::SessionHistory { .. }
             | WorkspaceInboxOp::ReplyEvents { .. }
     );
-    let outcomes = dispatch_calls(&calls, write, overview, dispatch);
+    let outcomes = dispatch_calls(&calls, &request, overview, dispatch, Instant::now);
     let result =
         image.workspace_inbox_step(Step::Finish(args, json!(calls), json!(outcomes), scope));
     match result {
@@ -281,22 +288,27 @@ fn execute(
 
 fn dispatch_calls(
     calls: &[Call],
-    write: bool,
+    request: &WorkspaceInboxOp,
     overview: bool,
-    dispatch: impl Fn(&Call) -> io::Result<Response> + Sync,
+    dispatch: impl Fn(&Call, Option<Instant>) -> io::Result<Response> + Sync,
+    now: impl Fn() -> Instant,
 ) -> Vec<Value> {
+    let write = request.is_write();
     let mut remaining = PAGE_BUDGET;
-    let deadline = Instant::now() + READ_BUDGET;
+    let deadline = now() + READ_BUDGET;
+    // This budget covers peer transport for passive, operator-wide History.
+    // The local Lua image still runs its own Inbox jobs through its FIFO.
+    let peer_deadline = matches!(request, WorkspaceInboxOp::History { .. }).then_some(deadline);
     let mut outcomes = Vec::with_capacity(calls.len());
     for batch in calls.chunks(READ_CONCURRENCY) {
-        if !write && (remaining == 0 || Instant::now() >= deadline) {
+        if !write && (remaining == 0 || now() >= deadline) {
             outcomes.resize(calls.len(), json!({"status":"deferred"}));
             break;
         }
         let results = std::thread::scope(|scope| {
             let tasks: Vec<_> = batch
                 .iter()
-                .map(|call| scope.spawn(|| dispatch(call)))
+                .map(|call| scope.spawn(|| dispatch(call, peer_deadline)))
                 .collect();
             tasks
                 .into_iter()
@@ -356,6 +368,72 @@ mod tests {
     use super::*;
     use remuda_core::workspace::cluster_inbox::HistoryCursor;
     use std::collections::BTreeMap;
+
+    #[test]
+    fn composed_history_keeps_one_deadline_and_distinguishes_unstarted_sources() {
+        use std::sync::atomic::{AtomicU64, Ordering};
+
+        let start = Instant::now();
+        let tick = AtomicU64::new(0);
+        let request = WorkspaceInboxOp::History {
+            direction: HistoryDirection::Recent,
+            cursors: BTreeMap::new(),
+            only_sources: None,
+        };
+        let calls = (0..9)
+            .map(|index| Call {
+                source: index.to_string(),
+                operation: InboxOp::History {
+                    session: None,
+                    instance_id: None,
+                    node: None,
+                    thread_id: None,
+                    before_seq: None,
+                    after_seq: None,
+                },
+                request_id: None,
+            })
+            .collect::<Vec<_>>();
+        let outcomes = dispatch_calls(
+            &calls,
+            &request,
+            true,
+            |call, deadline| {
+                assert_eq!(deadline, Some(start + READ_BUDGET));
+                match call.source.as_str() {
+                    "0" => {
+                        tick.fetch_max(3000, Ordering::Relaxed);
+                    }
+                    "4" => {
+                        tick.fetch_max(READ_BUDGET.as_millis() as u64, Ordering::Relaxed);
+                        return Err(io::ErrorKind::TimedOut.into());
+                    }
+                    "8" => panic!("a source started after the deadline"),
+                    _ => {}
+                }
+                Ok(Response::Value(r#"{"messages":[]}"#.into()))
+            },
+            || start + Duration::from_millis(tick.load(Ordering::Relaxed)),
+        );
+        let statuses = outcomes
+            .iter()
+            .map(|outcome| outcome["status"].as_str().unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            statuses,
+            [
+                "ok",
+                "ok",
+                "ok",
+                "ok",
+                "unavailable",
+                "ok",
+                "ok",
+                "ok",
+                "deferred"
+            ],
+        );
+    }
 
     #[test]
     fn a_read_that_cannot_fit_alone_does_not_get_deferred_forever() {
