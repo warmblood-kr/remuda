@@ -2,7 +2,7 @@
 //! explicitly pinned refs and repositories without a registered release source.
 
 use super::{github_sha, SourceMetadata};
-use crate::distribution::{download, is_newer};
+use crate::distribution::{download, is_newer, update_progress};
 use flate2::read::MultiGzDecoder;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -214,7 +214,8 @@ fn valid_version(version: &str, channel: Channel) -> Option<&str> {
 
 impl Package {
     pub(super) fn download_into(&self, root: &Path) -> Result<(), String> {
-        let bytes = download::https(&self.url, self.size, DOWNLOAD_TIMEOUT, None)?;
+        let bytes = download::package(&self.url, self.size, DOWNLOAD_TIMEOUT, Some(self.size))?;
+        update_progress::report("verifying");
         self.unpack(&bytes, root)
     }
 
@@ -224,6 +225,7 @@ impl Package {
         {
             return Err("Butler package size or SHA-256 does not match the release".into());
         }
+        update_progress::report("installing");
         extract(bytes, root).map_err(|error| format!("cannot unpack Butler package: {error}"))
     }
 }
