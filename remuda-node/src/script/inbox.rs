@@ -105,9 +105,28 @@ fn valid_scoped_operation(operation: &InboxOp) -> bool {
                 && valid_identity(&target.message_id)
                 && match action {
                     GroupReplyAction::Prepare => true,
+                    GroupReplyAction::PrepareSelected { recipient } => {
+                        valid_recipient(recipient) && recipient.role == RecipientRole::To
+                    }
                     GroupReplyAction::Submit { text, audience }
                     | GroupReplyAction::Confirm { text, audience } => {
                         valid_body(text) && !audience.is_empty() && audience.len() <= BODY_LIMIT
+                    }
+                    GroupReplyAction::SubmitSelected {
+                        recipient,
+                        text,
+                        audience,
+                    }
+                    | GroupReplyAction::ConfirmSelected {
+                        recipient,
+                        text,
+                        audience,
+                    } => {
+                        valid_recipient(recipient)
+                            && recipient.role == RecipientRole::To
+                            && valid_body(text)
+                            && !audience.is_empty()
+                            && audience.len() <= BODY_LIMIT
                     }
                 }
         }
@@ -279,9 +298,7 @@ pub(super) fn validate_paired_id(operation: &InboxOp, id: Option<&str>) -> Resul
     let prepare = match operation {
         InboxOp::ScopedForward { action, .. } => Some(matches!(action, ForwardAction::Prepare)),
         InboxOp::DirectReply { action, .. } => Some(matches!(action, DirectReplyAction::Prepare)),
-        InboxOp::GuardedGroupReply { action, .. } => {
-            Some(matches!(action, GroupReplyAction::Prepare))
-        }
+        InboxOp::GuardedGroupReply { action, .. } => Some(action.is_prepare()),
         _ => None,
     };
     if prepare.is_some_and(|prepare| {
@@ -477,6 +494,52 @@ mod tests {
             let error = run(&lua, &operation, paired).unwrap_err().to_string();
             assert!(error.contains("Butler at this mailbox must be upgraded"));
         }
+    }
+
+    #[test]
+    fn guarded_selected_reply_cannot_use_cc_or_skip_its_request_id() {
+        use remuda_core::workspace::inbox::GroupReplyTarget;
+
+        let recipient = GroupRecipient {
+            session: "agent".into(),
+            instance_id: "instance".into(),
+            node: None,
+            role: RecipientRole::To,
+        };
+        let operation = |action| InboxOp::GuardedGroupReply {
+            target: GroupReplyTarget {
+                source: "source".into(),
+                operator_id: "operator".into(),
+                thread_id: "thread".into(),
+                message_id: "parent".into(),
+            },
+            action,
+        };
+        let prepare = operation(GroupReplyAction::PrepareSelected {
+            recipient: recipient.clone(),
+        });
+        assert!(!prepare.is_write());
+        assert!(validate(&prepare).is_ok());
+        assert!(validate_paired_id(&prepare, None).is_ok());
+        assert!(validate_paired_id(&prepare, Some("request")).is_err());
+        let submit = operation(GroupReplyAction::SubmitSelected {
+            recipient: recipient.clone(),
+            text: "reply".into(),
+            audience: "approved".into(),
+        });
+        assert!(submit.is_write());
+        assert!(validate_paired_id(&submit, None).is_err());
+        assert!(validate_paired_id(&submit, Some("request")).is_ok());
+        let confirm = operation(GroupReplyAction::ConfirmSelected {
+            recipient: GroupRecipient {
+                role: RecipientRole::Cc,
+                ..recipient
+            },
+            text: "reply".into(),
+            audience: "approved".into(),
+        });
+        assert!(!confirm.is_write());
+        assert!(validate(&confirm).is_err());
     }
 
     #[test]

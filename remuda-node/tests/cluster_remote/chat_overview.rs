@@ -732,3 +732,84 @@ fn inspect_forward(peer: &Node, home: &str) -> String {
         ),
     )
 }
+
+#[test]
+#[ignore = "requires the real Butler mod in REMUDA_BUTLER_MAIL_TEST_REPO"]
+fn selected_guarded_group_reply_has_one_recipient_and_read_only_confirmation() {
+    let repo = PathBuf::from(std::env::var_os("REMUDA_BUTLER_MAIL_TEST_REPO").unwrap());
+    let home = operator_node("selected-group-home");
+    let peer = operator_node("selected-group-peer");
+    admit_pair(&home, &peer);
+    point_client_at(&home, &peer, &Listener::start(&peer));
+    point_client_at(&peer, &home, &Listener::start(&home));
+    boot_paired_inline_butler(&home, &repo, "sleep 120");
+    boot_paired_inline_butler(&peer, &repo, "sleep 120");
+    seed_group_reply(&home, &peer);
+    let before = sqlite_state(&home);
+    let result = eval_node(
+        &home,
+        &format!(
+            r#"
+        local cfg=assert(remuda._butler_managed_threads_config)
+        local store,db=cfg.simple.store,cfg.simple.db
+        local authority=cfg.peer.cluster_nodes()
+        local owner=remuda._butler_operator_inbox.configured_owner()
+        local agent=assert(remuda._butler_bus.agents.butler)
+        local target={{source=authority,operator_id=owner.id,thread_id={GUARDED_GROUP_ROOT:?},message_id={GUARDED_GROUP_ROOT:?}}}
+        local recipient={{session=agent.session_name,instance_id=agent.instance_id,role="to"}}
+        local selected=assert(remuda._butler_managed_threads).guarded_reply
+        local ready=selected(owner,target,{{mode="prepare_selected",recipient=recipient}})
+        assert(ready.selected_group=="ready", remuda.json.encode(ready))
+        assert(#remuda.json.decode(ready.audience)[3]==1)
+        local ack=remuda._qa_group_ack
+        assert(store.finish_peer_group(db,remuda._qa_group_invitation,ack.node,remuda.json.encode(ack)))
+        local remote={{session=ack.recipients[1].session,instance_id=ack.recipients[1].instance_id,node=ack.node,role="to"}}
+        local other=selected(owner,target,{{mode="prepare_selected",recipient=remote}})
+        assert(other.selected_group=="ready" and other.audience~=ready.audience)
+        local switched=selected(owner,target,{{mode="submit_selected",recipient=remote,
+          audience=ready.audience,text="selected group reply"}},"wrong-audience")
+        assert(switched.selected_group=="stale", remuda.json.encode(switched))
+        local removed={{session="historical-recipient",instance_id="retired",role="to"}}
+        assert(selected(owner,target,{{mode="prepare_selected",recipient=removed}}).selected_group=="read_only")
+        local bad_target={{source=ack.node,operator_id=owner.id,thread_id=target.thread_id,message_id=target.message_id}}
+        assert(selected(owner,bad_target,{{mode="prepare_selected",recipient=recipient}}).selected_group=="read_only")
+        local before=assert(db:query("SELECT count(*) AS count FROM simple_inbox"))[1].count
+        local action={{mode="confirm_selected",recipient=recipient,audience=ready.audience,text="selected group reply"}}
+        assert(selected(owner,target,action,"selected-id").selected_group=="unconfirmed")
+        assert(assert(db:query("SELECT count(*) AS count FROM simple_inbox"))[1].count==before)
+        action.mode="submit_selected"
+        local stored=selected(owner,target,action,"selected-id")
+        assert(stored.selected_group=="confirmed",remuda.json.encode(stored))
+        assert(selected(owner,target,action,"selected-id").message_id==stored.message_id)
+        action.mode="confirm_selected"
+        assert(selected(owner,target,action,"selected-id").message_id==stored.message_id)
+        local all=selected(owner,target,{{mode="prepare"}})
+        assert(all.group=="ready")
+        assert(selected(owner,target,{{mode="confirm",audience=all.audience,text=action.text}},
+          "selected-id").group=="unconfirmed")
+        action.recipient=remote
+        assert(selected(owner,target,action,"selected-id").selected_group=="unconfirmed")
+        action.recipient=recipient
+        action.text="another body"
+        assert(selected(owner,target,action,"selected-id").selected_group=="unconfirmed")
+        local rows=assert(db:query("SELECT envelope,delivery FROM readable_inbox WHERE message_id=?",{{stored.message_id}}))
+        assert(#rows==2)
+        for _, row in ipairs(rows) do
+          local sent=remuda.json.decode(row.envelope)
+          assert(sent.in_reply_to==target.message_id and #sent.to==1 and #(sent.cc or {{}})==0)
+          assert(sent.to[1].instance_id==recipient.instance_id)
+        end
+        assert(assert(db:query("SELECT count(*) AS count FROM peer_group_outbox WHERE message_id=?",{{stored.message_id}}))[1].count==0)
+        return 'exact'
+    "#
+        ),
+    );
+    assert_eq!(result, "exact");
+    let after = sqlite_state(&home);
+    let before: serde_json::Value = serde_json::from_str(&before).unwrap();
+    let after: serde_json::Value = serde_json::from_str(&after).unwrap();
+    assert_eq!(before["receipts"], after["receipts"]);
+    for row in before["rows"].as_array().unwrap() {
+        assert!(after["rows"].as_array().unwrap().contains(row));
+    }
+}

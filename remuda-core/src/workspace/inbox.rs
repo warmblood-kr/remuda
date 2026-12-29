@@ -181,8 +181,38 @@ pub struct GroupReplyTarget {
 #[serde(tag = "mode", rename_all = "snake_case", deny_unknown_fields)]
 pub enum GroupReplyAction {
     Prepare,
-    Submit { text: String, audience: String },
-    Confirm { text: String, audience: String },
+    Submit {
+        text: String,
+        audience: String,
+    },
+    Confirm {
+        text: String,
+        audience: String,
+    },
+    // Separate tags ensure an older peer cannot mistake a selected reply for Reply All.
+    PrepareSelected {
+        recipient: GroupRecipient,
+    },
+    SubmitSelected {
+        recipient: GroupRecipient,
+        text: String,
+        audience: String,
+    },
+    ConfirmSelected {
+        recipient: GroupRecipient,
+        text: String,
+        audience: String,
+    },
+}
+
+impl GroupReplyAction {
+    pub fn is_prepare(&self) -> bool {
+        matches!(self, Self::Prepare | Self::PrepareSelected { .. })
+    }
+
+    pub fn is_submission(&self) -> bool {
+        matches!(self, Self::Submit { .. } | Self::SubmitSelected { .. })
+    }
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -273,9 +303,7 @@ impl InboxOp {
             | Self::ReplyEvents { .. }
             | Self::ThreadRoster { .. } => false,
             Self::DirectReply { action, .. } => matches!(action, DirectReplyAction::Submit { .. }),
-            Self::GuardedGroupReply { action, .. } => {
-                matches!(action, GroupReplyAction::Submit { .. })
-            }
+            Self::GuardedGroupReply { action, .. } => action.is_submission(),
             Self::ScopedForward { action, .. } => matches!(action, ForwardAction::Submit { .. }),
             Self::ScheduledMail { operation } => operation.is_write(),
             _ => true,
