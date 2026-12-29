@@ -1,14 +1,14 @@
 use super::{Connector, ThreadQuery};
 use crate::script::mcp::{error_reply, ok_reply};
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
     io::{self, BufRead, Read, Write},
     sync::{
-        Arc, Mutex,
         atomic::{AtomicBool, Ordering},
+        Arc, Mutex,
     },
     thread,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
@@ -63,7 +63,8 @@ impl Subscription {
             workspace_id: self.arguments.workspace_id.clone(),
             thread_id: self.arguments.thread_id.clone(),
             before_seq: None,
-            after_seq: after,
+            // Butler's opt-in history query uses this value for the live edge.
+            after_seq: Some(after.unwrap_or(i64::MAX as u64)),
         })
     }
 
@@ -305,14 +306,12 @@ fn occurrence(sub: &Subscription, kind: &str, event: &Value, cursor: &str) -> Va
     });
     if kind == "reply" {
         data["in_reply_to"] = event["in_reply_to"].clone();
-        data["text"] = json!(
-            event["text"]
-                .as_str()
-                .unwrap_or_default()
-                .chars()
-                .take(8192)
-                .collect::<String>()
-        );
+        data["text"] = json!(event["text"]
+            .as_str()
+            .unwrap_or_default()
+            .chars()
+            .take(8192)
+            .collect::<String>());
     } else if kind == "read" {
         data["receipt_of"] = event["receipt_of"].clone();
     }

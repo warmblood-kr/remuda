@@ -529,6 +529,12 @@ fn dispatch_cli_command(
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => fail(format!("butler MCP: {error}")),
         },
+        "mcp" if rest == ["--butler", "--events"] => {
+            match remuda::mcp::butler::serve_events(path) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(error) => fail(format!("butler MCP events: {error}")),
+            }
+        }
         "mcp" => match ensure_no_args("mcp", rest) {
             Err(code) => code,
             Ok(()) => with_daemon(server, path, |path| {
