@@ -270,6 +270,11 @@ pub enum GroupReplyAction {
         recipients: Vec<GroupRecipient>,
         intent: GroupReplySubsetIntent,
     },
+    /// A reviewed ThreadSend with explicit To/CC, including any To admissions.
+    ExplicitRecipients {
+        recipients: Vec<GroupRecipient>,
+        intent: GroupReplySubsetIntent,
+    },
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -294,6 +299,10 @@ impl GroupReplyAction {
                     intent: GroupReplySubsetIntent::Prepare,
                     ..
                 }
+                | Self::ExplicitRecipients {
+                    intent: GroupReplySubsetIntent::Prepare,
+                    ..
+                }
         )
     }
 
@@ -307,6 +316,10 @@ impl GroupReplyAction {
                     ..
                 }
                 | Self::Admit {
+                    intent: GroupReplySubsetIntent::Submit { .. },
+                    ..
+                }
+                | Self::ExplicitRecipients {
                     intent: GroupReplySubsetIntent::Submit { .. },
                     ..
                 }
