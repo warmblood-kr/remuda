@@ -41,6 +41,7 @@ const KINDS: [(&str, &str, &[&str]); 3] = [
 type StreamMap = Arc<Mutex<BTreeMap<String, Arc<AtomicBool>>>>;
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Filter {
     workspace_id: String,
     thread_id: String,
@@ -101,7 +102,7 @@ pub(super) fn serve(connector: Connector) -> io::Result<()> {
         let params = &parsed["params"];
         if method == "notifications/cancelled" {
             let token = params["requestId"].to_string();
-            if let Some(cancel) = streams.lock().unwrap().remove(&token) {
+            if let Some(cancel) = streams.lock().unwrap().get(&token) {
                 cancel.store(true, Ordering::Release);
             }
             continue;
@@ -136,7 +137,7 @@ pub(super) fn serve(connector: Connector) -> io::Result<()> {
             _ => connector.handle(&line),
         };
         if let Some(reply) = reply {
-            output(&reply)?;
+            output(&reply, None)?;
         }
     }
 }
@@ -192,13 +193,14 @@ fn run(
     id: &Value,
     cancel: &AtomicBool,
 ) -> io::Result<()> {
+    let emit = |line: &str| output(line, Some(cancel));
     let head = match sub.page(connector, None) {
         Ok(page) => page["newest_seq"].as_u64(),
-        Err(error) if refused(&error) => return output(&error_reply(id.clone(), -32024, &error)),
-        Err(error) => return output(&error_reply(id.clone(), -32603, &error)),
+        Err(error) if refused(&error) => return emit(&error_reply(id.clone(), -32024, &error)),
+        Err(error) => return emit(&error_reply(id.clone(), -32603, &error)),
     };
     let Some(head) = head else {
-        return output(&error_reply(
+        return emit(&error_reply(
             id.clone(),
             -32026,
             "upgrade Butler to read task event positions",
@@ -206,7 +208,7 @@ fn run(
     };
     let key = sub.cursor_key();
     let Some(position) = cursor_position(sub.cursor.as_deref(), &key, head) else {
-        return output(&error_reply(
+        return emit(&error_reply(
             id.clone(),
             -32602,
             "cursor does not belong to this subscription",
@@ -221,6 +223,7 @@ fn run(
         return Ok(());
     }
     notify(
+        cancel,
         id,
         "active",
         json!({
@@ -243,6 +246,7 @@ fn run(
                             continue;
                         };
                         notify(
+                            cancel,
                             id,
                             "event",
                             occurrence(sub, kind, event, &format!("{key}:{seq}")),
@@ -255,17 +259,19 @@ fn run(
             }
             Err(error) if refused(&error) && !cancel.load(Ordering::Acquire) => {
                 notify(
+                    cancel,
                     id,
                     "terminated",
                     json!({"error":{"code":-32024,"message":error}}),
                 )?;
-                return output(&ok_reply(
+                return emit(&ok_reply(
                     id.clone(),
                     json!({"resultType":"complete","_meta":{META_ID:id}}),
                 ));
             }
             Err(error) if !cancel.load(Ordering::Acquire) => {
                 notify(
+                    cancel,
                     id,
                     "error",
                     json!({"error":{"code":-32603,"message":error}}),
@@ -276,6 +282,7 @@ fn run(
         }
         if !cancel.load(Ordering::Acquire) && last.elapsed() >= Duration::from_millis(heartbeat) {
             notify(
+                cancel,
                 id,
                 "heartbeat",
                 json!({"cursor":format!("{key}:{position}")}),
@@ -373,17 +380,21 @@ fn refused(error: &str) -> bool {
         || error.contains("pinned Butler workspace has changed")
 }
 
-fn output(line: &str) -> io::Result<()> {
+fn output(line: &str, cancel: Option<&AtomicBool>) -> io::Result<()> {
     let mut stdout = io::stdout().lock();
+    if cancel.is_some_and(|flag| flag.load(Ordering::Acquire)) {
+        return Ok(());
+    }
     writeln!(stdout, "{line}")?;
     stdout.flush()
 }
 
-fn notify(id: &Value, kind: &str, mut params: Value) -> io::Result<()> {
+fn notify(cancel: &AtomicBool, id: &Value, kind: &str, mut params: Value) -> io::Result<()> {
     params["_meta"] = json!({META_ID:id});
     output(
         &json!({"jsonrpc":"2.0","method":format!("notifications/events/{kind}"),"params":params})
             .to_string(),
+        Some(cancel),
     )
 }
 
