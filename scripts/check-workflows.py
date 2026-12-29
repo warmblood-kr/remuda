@@ -81,26 +81,28 @@ def publishes(workflow, path):
     return selected
 
 
-release_workflows = ("release.yml", "browser-release.yml", "tui-release.yml")
-if all(name in workflows for name in release_workflows):
+for name in ("browser-gui.yml", "browser-release.yml", "tui-release.yml"):
+    if name in workflows:
+        problems.append(f"{name}: Browser workflows belong in remuda-browser")
+
+if "release.yml" not in workflows:
+    problems.append("missing Node release workflow")
+else:
     for path, expected in {
-        "remuda-browser/gui/src/document/web.rs": (False, True, False),
-        "remuda-browser/gui/Cargo.lock": (False, True, False),
-        "remuda-browser/gui/ios/dictation.m": (False, False, False),
-        "remuda-browser/gui/android/src/lib.rs": (False, False, False),
-        "remuda-node/src/session/host.rs": (True, False, True),
-        "remuda-core/src/protocol.rs": (True, True, True),
-        "remuda-client-core/src/preview.rs": (True, True, True),
-        "docs/latest.json": (False, False, False),
-        "docs/browser-latest.json": (False, False, False),
-        "docs/tui-latest.json": (False, False, False),
-        "remuda-browser/tui/src/main.rs": (False, False, True),
+        "remuda-browser/gui/src/document/web.rs": False,
+        "remuda-browser/gui/Cargo.lock": False,
+        "remuda-browser/gui/ios/dictation.m": False,
+        "remuda-browser/gui/android/src/lib.rs": False,
+        "remuda-node/src/session/host.rs": True,
+        "remuda-core/src/protocol.rs": True,
+        "remuda-client-core/src/preview.rs": True,
+        "docs/latest.json": False,
+        "docs/browser-latest.json": False,
+        "docs/tui-latest.json": False,
+        "remuda-browser/tui/src/main.rs": False,
     }.items():
-        selected = tuple(publishes(workflows[name], path) for name in release_workflows)
-        if selected != expected:
-            problems.append(
-                f"{path}: expected Node/GUI/TUI publish triggers {expected}, found {selected}"
-            )
+        if publishes(workflows["release.yml"], path) != expected:
+            problems.append(f"{path}: expected Node publish trigger={expected}")
 
 if "ci.yml" in workflows:
     node_ci = push_triggers(workflows["ci.yml"])

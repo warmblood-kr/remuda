@@ -1,7 +1,7 @@
 name: release
 
 # Stable and nightly use one node matrix. `scripts/check-install.py` checks
-# that its targets match the installers. Desktops ship in browser-release.yml.
+# that its targets match the installers. Desktop apps ship from remuda-browser.
 #
 #   push a tag node-v1.2.3  →  release "node-v1.2.3", marked latest (stable)
 #   push to main       →  immutable versioned prerelease plus a rolling
