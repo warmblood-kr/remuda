@@ -114,6 +114,7 @@ impl WorkspaceInboxOp {
                 | InboxOp::ThreadSend { .. }
                 | InboxOp::ThreadAdmit { .. }
                 | InboxOp::ThreadRemove { .. }
+                | InboxOp::GuardedThreadRemove { .. }
                 | InboxOp::History {
                     session: Some(_),
                     instance_id: Some(_),

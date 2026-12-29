@@ -491,8 +491,10 @@ impl Home {
             && request.operation.is_write()
             && matches!(request.operation, InboxOp::ScopedForward { .. });
         let _grant_guard = if guarded_forward
-            || matches!(request.operation, InboxOp::GuardedGroupReply { .. })
-        {
+            || matches!(
+                request.operation,
+                InboxOp::GuardedGroupReply { .. } | InboxOp::GuardedThreadRemove { .. }
+            ) {
             let lock = native_grant::lock()?;
             let (_, registry) = membership::nodes::load()?.ok_or_else(denied)?;
             if !registry.authorized_nodes.iter().any(|peer| {
