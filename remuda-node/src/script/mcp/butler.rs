@@ -9,6 +9,7 @@ use remuda_core::{
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -37,6 +38,14 @@ struct ThreadQuery {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct ResultQuery {
+    workspace_id: String,
+    thread_id: String,
+    event_id: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct FollowUp {
     workspace_id: String,
     thread_id: String,
@@ -50,15 +59,17 @@ pub fn serve(socket: &Path) -> io::Result<()> {
     serve_bounded(|line| connector.handle(line))
 }
 
-pub fn serve_events(socket: &Path) -> io::Result<()> {
+pub fn serve_events(socket: &Path, result_events: bool) -> io::Result<()> {
     let mut connector = Connector::new(socket);
     connector.events = true;
+    connector.result_events = result_events;
     event_stream::serve(connector)
 }
 
 pub struct Connector {
     socket: PathBuf,
     events: bool,
+    result_events: bool,
 }
 
 impl Connector {
@@ -66,6 +77,7 @@ impl Connector {
         Self {
             socket: socket.to_owned(),
             events: false,
+            result_events: false,
         }
     }
 
@@ -73,7 +85,7 @@ impl Connector {
         handle_protocol(
             line,
             "remuda-butler",
-            || Ok(tools(self.events)),
+            || Ok(tools(self.events, self.result_events)),
             |id, params| {
                 let args = params
                     .get("arguments")
@@ -108,6 +120,10 @@ impl Connector {
                 Err("invalid Butler task arguments".into())
             }
             Some("butler_task_thread") => self.thread(decode(args)?),
+            Some("butler_task_result") if self.result_events => {
+                let query: ResultQuery = decode(args)?;
+                self.task_result(query.workspace_id, query.thread_id, Some(query.event_id))
+            }
             Some("butler_follow_up") => self.follow_up(decode(args)?),
             _ => Err("tool is outside the Butler tunnel profile".into()),
         }
@@ -186,6 +202,32 @@ impl Connector {
         self.write(op, &draft.workspace_id, &draft.request_id)
     }
 
+    fn task_result(
+        &self,
+        workspace_id: String,
+        thread_id: String,
+        event_id: Option<String>,
+    ) -> Result<Value, String> {
+        let result = self.mail(
+            Some(workspace_id),
+            InboxOp::ButlerTaskResult {
+                thread_id,
+                event_id: event_id.clone(),
+            },
+            None,
+        )?;
+        if let Some(expected_id) = event_id {
+            let text = result["text"]
+                .as_str()
+                .ok_or("Task result is unavailable")?;
+            let digest = format!("{:x}", Sha256::digest(text.as_bytes()));
+            if result["event_id"] != expected_id || result["sha256"] != digest {
+                return Err("Task result does not match the reviewed copy".into());
+            }
+        }
+        Ok(result)
+    }
+
     fn write(
         &self,
         operation: InboxOp,
@@ -230,6 +272,9 @@ impl Connector {
                 Err("the pinned Butler workspace has changed; check the original connection".into()),
             Ok(Response::Error(error)) if error.contains("outside the ChatGPT Butler task scope") =>
                 Err("this thread is outside the ChatGPT Butler task scope".into()),
+            Ok(Response::Error(error)) if error.contains("Task result is unavailable to this publication")
+                || error.contains("Task result test publication is disabled") =>
+                Err("the scoped Butler task result grant is unavailable".into()),
             Ok(Response::Error(error)) if error.contains("upgrade Butler") =>
                 Err("the scoped Butler task inbox is unavailable; upgrade Butler".into()),
             Ok(Response::Error(_)) => Err("the local Butler operator inbox did not accept the operation".into()),
@@ -269,7 +314,7 @@ fn validate_submission(draft: &Submission) -> Result<(), String> {
     Ok(())
 }
 
-fn tools(events: bool) -> Vec<Value> {
+fn tools(events: bool, result_events: bool) -> Vec<Value> {
     let workspace_id = json!({"type":"string","description":"Copy from workspace status. Keep it with the task and reuse it on reconnect and retry."});
     let request_id =
         json!({"type":"string","description":"Generate once per request. Reuse it on retries."});
@@ -282,7 +327,7 @@ fn tools(events: bool) -> Vec<Value> {
     if events {
         thread_query["after_seq"] = json!({"type":"integer","minimum":0});
     }
-    vec![
+    let mut tools = vec![
         descriptor(
             "butler_workspace_status",
             "Get Butler and inbox availability on this node. Keep the workspace_id and use the current butler_instance for new tasks.",
@@ -317,7 +362,17 @@ fn tools(events: bool) -> Vec<Value> {
             ],
             false,
         ),
-    ]
+    ];
+    if result_events {
+        tools.push(descriptor(
+            "butler_task_result",
+            "Read exactly one reviewed result granted on this thread and identified by its event ID.",
+            json!({"workspace_id":workspace_id,"thread_id":thread_id,"event_id":{"type":"string"}}),
+            &["workspace_id", "thread_id", "event_id"],
+            true,
+        ));
+    }
+    tools
 }
 
 fn descriptor(

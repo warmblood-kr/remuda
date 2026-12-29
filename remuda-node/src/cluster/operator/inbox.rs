@@ -603,7 +603,9 @@ pub(in crate::cluster) fn route(
     local_relay: impl FnOnce(&[u8], &[u8]) -> io::Result<Vec<u8>>,
 ) -> io::Result<PairedReply> {
     let request: InboxRequest<'_> = serde_json::from_slice(payload)?;
-    if request.operation.native_reply_source().is_some() {
+    if request.operation.native_reply_source().is_some()
+        || matches!(request.operation, InboxOp::ButlerTaskResult { .. })
+    {
         return Err(denied());
     }
     let (local, _) = membership::nodes::load()?.ok_or_else(denied)?;
@@ -654,6 +656,9 @@ pub(crate) fn route_native(
     operation: InboxOp,
     request_id: Option<&str>,
 ) -> io::Result<Response> {
+    if matches!(operation, InboxOp::ButlerTaskResult { .. }) {
+        return Err(denied());
+    }
     let allowed = || Grants::load_or_empty().is_ok_and(|grants| grants.native_permits(home));
     if !allowed() {
         return Err(denied());

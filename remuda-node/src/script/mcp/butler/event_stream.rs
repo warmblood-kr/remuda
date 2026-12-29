@@ -1,4 +1,5 @@
 use super::{Connector, ThreadQuery};
+mod task_result;
 use crate::script::mcp::{error_reply, ok_reply};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -120,7 +121,7 @@ pub(super) fn serve(connector: Connector) -> io::Result<()> {
                 }),
             )),
             ("events/list", true) if !id.is_null() => Some(if params["cursor"].is_null() {
-                ok_reply(id, list())
+                ok_reply(id, list(connector.result_events))
             } else {
                 error_reply(id, -32602, "the event catalog has one page")
             }),
@@ -151,13 +152,21 @@ fn start(
     let Ok(subscription) = serde_json::from_value::<Subscription>(params) else {
         return Some(error_reply(id, -32602, "invalid subscription arguments"));
     };
-    let Some(kind) = KINDS
+    let kind = KINDS
         .iter()
         .map(|(kind, _, _)| *kind)
-        .find(|kind| subscription.name.strip_prefix("butler.inbox.") == Some(*kind))
-    else {
+        .find(|kind| subscription.name.strip_prefix("butler.inbox.") == Some(*kind));
+    let result = connector.result_events && subscription.name == task_result::NAME;
+    if kind.is_none() && !result {
         return Some(error_reply(id, -32023, "unknown event"));
-    };
+    }
+    if result && subscription.cursor.is_some() && subscription.max_age_ms.is_some() {
+        return Some(error_reply(
+            id,
+            -32026,
+            "Task result replay uses its exact event cursor",
+        ));
+    }
     let key = id.to_string();
     let cancel = Arc::new(AtomicBool::new(false));
     {
@@ -174,7 +183,10 @@ fn start(
     let connector = connector.clone();
     let streams = streams.clone();
     thread::spawn(move || {
-        let _ = run(&connector, &subscription, kind, &id, &cancel);
+        let _ = match kind {
+            Some(kind) => run(&connector, &subscription, kind, &id, &cancel),
+            None => task_result::run(&connector, &subscription, &id, &cancel),
+        };
         let mut active = streams.lock().unwrap();
         if active
             .get(&key)
@@ -398,9 +410,9 @@ fn notify(cancel: &AtomicBool, id: &Value, kind: &str, mut params: Value) -> io:
     )
 }
 
-fn list() -> Value {
+fn list(result_events: bool) -> Value {
     let text = json!({"type":"string"});
-    let events: Vec<_> = KINDS.iter().map(|(kind, description, extra)| {
+    let mut events: Vec<_> = KINDS.iter().map(|(kind, description, extra)| {
         let mut required = vec!["workspace_id", "thread_id", "message_id"];
         required.extend_from_slice(extra);
         let properties: serde_json::Map<_, _> = required.iter().map(|key| (key.to_string(), text.clone())).collect();
@@ -409,5 +421,8 @@ fn list() -> Value {
                 "required":["workspace_id","thread_id"],"additionalProperties":false},
             "payloadSchema":{"type":"object","properties":properties,"required":required,"additionalProperties":false}})
     }).collect();
+    if result_events {
+        events.push(task_result::descriptor());
+    }
     json!({"resultType":"complete","events":events})
 }
