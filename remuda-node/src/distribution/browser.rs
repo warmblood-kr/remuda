@@ -329,6 +329,7 @@ fn install_app(app: &App, root: &Path, channel: Option<&str>) -> Result<String, 
         check_version(&state.active, &candidate)?;
     }
     install_slot(app, root, &candidate)?;
+    super::update_progress::report("installing");
     #[cfg(target_os = "macos")]
     if app.tag == GUI.tag {
         let path = build_slot(app, root, &candidate.release.build, false)?
@@ -647,6 +648,7 @@ fn check_version(current: &Installed, candidate: &Installed) -> Result<(), Strin
 fn install_slot(app: &App, root: &Path, candidate: &Installed) -> Result<(), String> {
     let release = &candidate.release;
     if let Some(path) = build_slot(app, root, &release.build, false)? {
+        super::update_progress::report("verifying");
         return verify_slot(app, &path, release);
     }
     let version = &release.version;
@@ -659,12 +661,14 @@ fn install_slot(app: &App, root: &Path, candidate: &Installed) -> Result<(), Str
     };
     let releases = candidate.publisher.releases();
     let url = format!("{releases}/{tag}/{}-{target}{suffix}", app.asset);
-    let bytes = download(&url, ASSET_LIMIT)?;
+    let bytes = super::download::package(&url, ASSET_LIMIT, Duration::from_secs(120), None)?;
+    super::update_progress::report("verifying");
     verify_digest(app, Sha256::digest(&bytes), release)?;
     let path = build_slot(app, root, &release.build, true)?.expect("create yields a slot");
     if check_entry(app, &path, false)? {
         return verify_slot(app, &path, release);
     }
+    super::update_progress::report("installing");
     atomic::write_atomic(&path, &bytes, 0o755)
         .map_err(|error| format!("cannot install app executable: {error}"))
 }
@@ -692,10 +696,6 @@ fn verify_digest(
         ));
     }
     Ok(())
-}
-
-fn download(url: &str, max: u64) -> Result<Vec<u8>, String> {
-    super::download::https(url, max, Duration::from_secs(120), None)
 }
 
 #[cfg(all(test, unix))]

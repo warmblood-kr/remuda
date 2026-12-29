@@ -34,6 +34,12 @@ if [ "$component" != all ] && [ "${REMUDA_INSTALL_BUTLER:-}" = 1 ]; then
 	die "REMUDA_INSTALL_BUTLER requires the all component"
 fi
 
+report_progress() {
+	if [ "${REMUDA_UPDATE_PROGRESS:-}" = 1 ]; then
+		printf 'remuda-update-v1 %s\n' "$1" >&2
+	fi
+}
+
 if [ -n "${REMUDA_APPLY_NODE_ARCHIVE:-}" ]; then
 	:
 elif command -v curl >/dev/null 2>&1; then
@@ -192,10 +198,12 @@ else
 fi
 
 if [ -z "$prepared_archive" ]; then
+	report_progress "download 0 ?"
 	echo "install.sh: fetching remuda $version ($channel, $target)" >&2
 	fetch "$base/$asset" >"$tmp/$asset" || die "cannot download $base/$asset"
 fi
 
+report_progress verifying
 cd "$tmp" || die "cannot enter $tmp"
 # Exact string equality on the filename, not a regex match: the asset name is
 # full of dots, and `sha256sum ./*` writes a `./` prefix that a naive pattern
@@ -204,6 +212,7 @@ awk -v want="$asset" '{ sub(/^\.\//, "", $2); if ($2 == want) print $1 "  " $2 }
 	SHA256SUMS >expected
 [ -s expected ] || die "$asset is not listed in SHA256SUMS"
 sha256 -c expected >/dev/null || die "checksum mismatch on $asset — refusing to install"
+report_progress installing
 tar -xzf "$asset"
 [ "$component" = daemon ] || [ -f remuda ] || die "$asset does not contain ./remuda"
 
