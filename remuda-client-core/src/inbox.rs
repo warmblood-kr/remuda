@@ -8,6 +8,7 @@ use remuda_core::{protocol::Response, workspace::inbox::InboxOp};
 use serde::{Deserialize, Serialize};
 use std::io;
 
+mod compose;
 mod forward;
 mod removal;
 mod topics;
@@ -18,7 +19,7 @@ pub use workspace::{Coverage, WorkspaceHistory, WorkspaceReplyEvents};
 
 pub use remuda_core::workspace::catalog::Selection;
 pub use remuda_core::workspace::inbox::{
-    GroupRecipient, InboxRoutes, RecipientRole, ThreadMember, ThreadRoster,
+    GroupRecipient, InboxRoutes, RecipientRole, ThreadMember, ThreadRoster, TopicRoster,
 };
 
 pub trait Inbox: Send + Sync {
@@ -518,6 +519,7 @@ pub struct ScopedRequest {
     operation: InboxOp,
     request_id: Option<String>,
     forward: Option<forward::ForwardSubmission>,
+    compose: Option<compose::PreparedCompose>,
 }
 
 impl ScopedRequest {
@@ -806,6 +808,7 @@ impl Request {
             operation,
             request_id,
             forward: None,
+            compose: None,
         })
     }
 
@@ -829,6 +832,7 @@ impl Request {
             operation,
             request_id: Some(request_id),
             forward: None,
+            compose: None,
         })
     }
 

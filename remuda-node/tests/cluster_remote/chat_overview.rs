@@ -1000,3 +1000,177 @@ fn shared_new_chat_uses_one_default_source_on_a_standalone_node() {
         "The same New Chat preparation used the standalone default mailbox as a single source"
     );
 }
+
+#[test]
+#[ignore = "requires two isolated Nodes and the real Butler mod"]
+fn guarded_topic_and_new_chat_reconcile_only_the_exact_root() {
+    use remuda::workspace::inbox::{InboxSource, NativeInbox, Reply, Request, TopicRoster};
+    use remuda_core::workspace::inbox::{GroupRecipient, InboxOp};
+
+    let repo = PathBuf::from(std::env::var_os("REMUDA_BUTLER_MAIL_TEST_REPO").unwrap());
+    let home = operator_node("compose-home");
+    let origin = operator_node("compose-origin");
+    admit_pair(&home, &origin);
+    point_client_at(&home, &origin, &Listener::start(&origin));
+    point_client_at(&origin, &home, &Listener::start(&home));
+    boot_paired_inline_butler(&home, &repo, "sleep 120");
+    boot_paired_inline_butler(&origin, &repo, "sleep 120");
+    inbox_seed(&home, "COLLIDING_PARENT", 1, false);
+    seed_group_reply(&origin, &home);
+    let before = [sqlite_state(&home), sqlite_state(&origin)];
+    let native = || NativeInbox::new(&remuda::daemon::socket_path_in(&home.runtime, &home.name));
+    let inbox = native();
+    let source = InboxSource::local(origin.fingerprint());
+    let read_roster = || {
+        let request = Request::Group(InboxOp::ThreadRoster {
+            message_id: GUARDED_GROUP_ROOT.into(),
+        });
+        match request
+            .read_at(&inbox, &source, None)
+            .unwrap_or_else(|e| panic!("{}", e.message))
+        {
+            Reply::ThreadRoster(roster) => TopicRoster {
+                parent_id: GUARDED_GROUP_ROOT.into(),
+                revision: roster.revision,
+                active: roster.active_group_recipients(source.destination()),
+            },
+            _ => panic!("expected the remote source roster"),
+        }
+    };
+    let request = |subject: &str, body: &str, recipients: Vec<GroupRecipient>| {
+        Request::Group(InboxOp::SendMany {
+            subject: Some(subject.into()),
+            text: body.into(),
+            recipients,
+        })
+    };
+    let topic = |roster: TopicRoster| {
+        request("Exact topic", "Independent root", roster.active.clone())
+            .scoped(source.clone(), None)
+            .unwrap_or_else(|e| panic!("{}", e.message))
+            .prepare_composition(&inbox, Some(roster))
+            .unwrap_or_else(|e| panic!("{}", e.message))
+    };
+    let initial = read_roster();
+    assert_eq!(initial.active.len(), 1);
+    let stale = topic(initial.clone());
+    assert_eq!([sqlite_state(&home), sqlite_state(&origin)], before);
+    activate_topic_member_and_lose_response(&origin);
+    let after_accept = read_roster();
+    assert_eq!(initial.revision, after_accept.revision);
+    assert_eq!(after_accept.active.len(), 2);
+    let error = stale
+        .submit_composition(&inbox)
+        .err()
+        .expect("same revision alone cannot approve");
+    assert!(!error.uncertain && error.message.contains("participants changed"));
+    assert_eq!([sqlite_state(&home), sqlite_state(&origin)], before);
+    let exact = topic(after_accept.clone());
+    assert!(exact.confirm_composition(&inbox).is_err());
+    assert!(exact.submit_composition(&inbox).err().unwrap().uncertain);
+    let Reply::Sent { message_id, .. } = exact
+        .confirm_composition(&native())
+        .unwrap_or_else(|e| panic!("{}", e.message))
+    else {
+        panic!("the original source must confirm once");
+    };
+    wait_for("remote topic reaches Home", Duration::from_secs(8), || {
+        group_butler_row(&home, &message_id).is_object()
+    });
+    let delivered = group_butler_row(&origin, &message_id);
+    assert!(delivered.is_object());
+    let root_check = format!(
+        r#"
+      local cfg=remuda._butler_operator_mail_config
+      local row=assert(cfg.mail.operator_message({INBOX_TEST_OWNER:?}, {message_id:?}))
+      local envelope=remuda.json.decode(row.envelope)
+      assert(envelope.subject=='Exact topic' and row.body=='Independent root')
+      assert(envelope.in_reply_to==nil and envelope.thread_scope==nil and #envelope.to==2)
+      return 'exact root'
+    "#
+    );
+    assert_eq!(eval_node(&origin, &root_check), "exact root");
+    assert_eq!(
+        eval_node(&origin, "return tostring(remuda._qa_compose_writes)"),
+        "1"
+    );
+
+    assert_exact_new_chat(&home, &origin, &inbox, source);
+}
+
+fn activate_topic_member_and_lose_response(origin: &Node) {
+    eval_node(
+        origin,
+        r#"
+      local cfg=remuda._butler_managed_threads_config
+      local ack=remuda._qa_group_ack
+      assert(cfg.simple.store.finish_peer_group(cfg.simple.db,remuda._qa_group_invitation,
+        ack.node,remuda.json.encode(ack)))
+      local handler=remuda._butler_paired_inbox
+      remuda._qa_compose_writes=0
+      remuda._butler_paired_inbox=function(request,...)
+        local result=handler(request,...)
+        if request.kind=='scoped_compose' and request.action.mode=='submit' and result.compose=='committed' then
+          remuda._qa_compose_writes=remuda._qa_compose_writes+1
+          error('simulated lost compose response',0)
+        end
+        return result
+      end
+      return 'active'
+    "#,
+    );
+}
+
+fn assert_exact_new_chat(
+    home: &Node,
+    origin: &Node,
+    inbox: &remuda::workspace::inbox::NativeInbox,
+    source: remuda::workspace::inbox::InboxSource,
+) {
+    use remuda::workspace::inbox::{InboxSource, NativeInbox, Reply, Request};
+    use remuda_core::workspace::inbox::{GroupRecipient, InboxOp, RecipientRole};
+
+    let request = |subject: &str, body: &str, recipients: Vec<GroupRecipient>| {
+        Request::Group(InboxOp::SendMany {
+            subject: Some(subject.into()),
+            text: body.into(),
+            recipients,
+        })
+    };
+    let native = || NativeInbox::new(&remuda::daemon::socket_path_in(&home.runtime, &home.name));
+    let default = InboxSource::local(home.fingerprint());
+    let group = vec![GroupRecipient {
+        node: None,
+        session: "butler".into(),
+        role: RecipientRole::To,
+        instance_id: eval_node(
+            home,
+            "return assert(remuda._butler_bus.agents.butler).instance_id",
+        ),
+    }];
+    let compose = |body: &str, recipients: Vec<GroupRecipient>, source: InboxSource| {
+        request("Default new chat", body, recipients)
+            .scoped_with_request_id(source, None, "exact-new-chat".into())
+            .unwrap_or_else(|e| panic!("{}", e.message))
+            .prepare_composition(inbox, None)
+            .unwrap_or_else(|e| panic!("{}", e.message))
+    };
+    let chat = compose("exact draft", group.clone(), default.clone());
+    let sent = chat
+        .submit_composition(inbox)
+        .unwrap_or_else(|e| panic!("{}", e.message));
+    let Reply::Sent { message_id, .. } = sent else {
+        panic!("expected an exact New Chat root");
+    };
+    let after = [sqlite_state(home), sqlite_state(origin)];
+    assert!(
+        matches!(chat.confirm_composition(&native()), Ok(Reply::Sent {message_id: saved, ..}) if saved == message_id)
+    );
+    assert!(compose("changed draft", group.clone(), default)
+        .confirm_composition(inbox)
+        .is_err());
+    assert!(compose("exact draft", group, source)
+        .confirm_composition(inbox)
+        .is_err());
+    assert_eq!([sqlite_state(home), sqlite_state(origin)], after);
+}

@@ -506,7 +506,9 @@ impl Home {
         let _grant_guard = if guarded_forward
             || matches!(
                 request.operation,
-                InboxOp::GuardedGroupReply { .. } | InboxOp::GuardedThreadRemove { .. }
+                InboxOp::GuardedGroupReply { .. }
+                    | InboxOp::GuardedThreadRemove { .. }
+                    | InboxOp::ScopedCompose { .. }
             ) {
             let lock = native_grant::lock()?;
             let (_, registry) = membership::nodes::load()?.ok_or_else(denied)?;
