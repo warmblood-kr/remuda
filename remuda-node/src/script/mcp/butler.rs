@@ -104,6 +104,9 @@ impl Connector {
             }
             Some("butler_workspace_status") => Err("Butler status takes no arguments".into()),
             Some("butler_submit_task") => self.submit(decode(args)?),
+            Some("butler_task_thread") if !self.events && args.get("after_seq").is_some() => {
+                Err("invalid Butler task arguments".into())
+            }
             Some("butler_task_thread") => self.thread(decode(args)?),
             Some("butler_follow_up") => self.follow_up(decode(args)?),
             _ => Err("tool is outside the Butler tunnel profile".into()),
@@ -151,9 +154,6 @@ impl Connector {
     }
 
     fn thread(&self, query: ThreadQuery) -> Result<Value, String> {
-        if query.after_seq.is_some() && !self.events {
-            return Err("invalid Butler task arguments".into());
-        }
         self.mail(
             Some(query.workspace_id),
             InboxOp::History {
@@ -346,10 +346,12 @@ mod tests {
             .unwrap();
         assert!(list.contains("butler_workspace_status"));
         assert!(!list.contains("after_seq"));
-        let read = json!({"id":2,"method":"tools/call","params":{"name":"butler_task_thread",
-            "arguments":{"workspace_id":"unused","thread_id":"unused","after_seq":0}}});
-        let reply = connector.handle(&read.to_string()).unwrap();
-        assert!(reply.contains("invalid Butler task arguments"), "{reply}");
+        for after_seq in [json!(0), Value::Null] {
+            let read = json!({"id":2,"method":"tools/call","params":{"name":"butler_task_thread",
+                "arguments":{"workspace_id":"unused","thread_id":"unused","after_seq":after_seq}}});
+            let reply = connector.handle(&read.to_string()).unwrap();
+            assert!(reply.contains("invalid Butler task arguments"), "{reply}");
+        }
         for name in [
             "capture",
             "send",
