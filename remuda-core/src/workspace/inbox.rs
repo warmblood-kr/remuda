@@ -267,7 +267,7 @@ pub struct ForwardIntent {
     pub text: Option<String>,
 }
 
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct GroupRecipient {
     pub session: String,
@@ -289,6 +289,28 @@ pub struct ThreadRoster {
     pub revision: u64,
     pub can_manage: bool,
     pub members: Vec<ThreadMember>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_recipients: Option<Vec<GroupRecipient>>,
+}
+
+impl ThreadRoster {
+    pub fn active_group_recipients(&self, source: &str) -> Vec<GroupRecipient> {
+        if let Some(recipients) = &self.active_recipients {
+            return recipients.clone();
+        }
+        self.members
+            .iter()
+            .filter_map(|member| member.group_recipient(source))
+            .collect()
+    }
+
+    pub fn reply_recipient_at(&self, index: usize, source: &str) -> Option<GroupRecipient> {
+        let candidate = self.members.get(index)?.group_recipient(source)?;
+        match &self.active_recipients {
+            Some(active) => active.contains(&candidate).then_some(candidate),
+            None => Some(candidate),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
@@ -300,6 +322,20 @@ pub struct ThreadMember {
     pub node: Option<String>,
     #[serde(default)]
     pub pending: bool,
+}
+
+impl ThreadMember {
+    fn group_recipient(&self, source: &str) -> Option<GroupRecipient> {
+        if self.pending {
+            return None;
+        }
+        Some(GroupRecipient {
+            session: self.session.clone(),
+            instance_id: self.instance_id.clone()?,
+            node: Some(self.node.as_deref().unwrap_or(source).to_owned()),
+            role: RecipientRole::To,
+        })
+    }
 }
 
 impl InboxOp {
@@ -365,5 +401,34 @@ impl std::fmt::Debug for InboxOp {
             Self::ScopedForward { .. } => "InboxOp::ScopedForward",
             Self::Forward { .. } => "InboxOp::Forward",
         })
+    }
+}
+
+#[cfg(test)]
+mod roster_projection_tests {
+    use super::*;
+
+    #[test]
+    fn old_rosters_project_active_instances_and_explicit_empty_stays_empty() {
+        let mut roster: ThreadRoster = serde_json::from_value(serde_json::json!({
+            "revision": 1, "can_manage": true, "members": [
+                {"session":"owner"},
+                {"session":"eligible", "instance_id":"one"},
+                {"session":"pending", "instance_id":"two", "pending":true},
+            ],
+        }))
+        .unwrap();
+        let eligible = roster.active_group_recipients("source");
+        assert_eq!(eligible.len(), 1);
+        assert_eq!(eligible[0].node.as_deref(), Some("source"));
+        assert_eq!(
+            roster.reply_recipient_at(1, "source").as_ref(),
+            eligible.first()
+        );
+        assert!(roster.reply_recipient_at(2, "source").is_none());
+
+        roster.active_recipients = Some(Vec::new());
+        assert!(roster.active_group_recipients("source").is_empty());
+        assert!(roster.reply_recipient_at(1, "source").is_none());
     }
 }
