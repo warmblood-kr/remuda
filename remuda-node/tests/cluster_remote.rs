@@ -358,6 +358,16 @@ impl Node {
         env: Vec<(String, String)>,
         server_name: Option<&str>,
     ) -> Self {
+        Self::start_fixture(label, binary, env, server_name, true)
+    }
+
+    fn start_fixture(
+        label: &str,
+        binary: PathBuf,
+        env: Vec<(String, String)>,
+        server_name: Option<&str>,
+        cluster: bool,
+    ) -> Self {
         let serial = NEXT.fetch_add(1, Ordering::Relaxed);
         // The default macOS TMPDIR (/var/folders/...) leaves too little of the
         // 104-byte sun_path for runtime/remuda/<node>.sock.
@@ -390,6 +400,9 @@ impl Node {
             bounded_inprocess_cleanup: false,
         };
         node.wait_ready();
+        if !cluster {
+            return node;
+        }
         let init = node
             .command()
             .args(["cluster", "init", "--no-listen"])

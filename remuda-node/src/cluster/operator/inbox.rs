@@ -9,7 +9,10 @@ use crate::cluster::{
 };
 use remuda_core::{
     protocol::Response,
-    workspace::inbox::{InboxOp, InboxRoutes},
+    workspace::{
+        cluster_inbox::STANDALONE_INBOX,
+        inbox::{InboxOp, InboxRoutes},
+    },
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -287,9 +290,19 @@ pub(super) fn native_workspace_sources() -> io::Result<(String, Vec<String>)> {
 pub(crate) fn native_routes() -> io::Result<InboxRoutes> {
     let local = membership::nodes::load()?.map(|(local, _)| local.node_fp);
     let grants = Grants::load_or_empty()?;
-    let legacy = grants.explicit_native_home().or_else(|| local.clone());
+    let Some(local) = local else {
+        return Ok(list_routes(
+            Some(STANDALONE_INBOX.into()),
+            Some(STANDALONE_INBOX.into()),
+            Vec::new(),
+            grants.prefer_node_inbox,
+        ));
+    };
+    let legacy = grants
+        .explicit_native_home()
+        .or_else(|| Some(local.clone()));
     Ok(list_routes(
-        local,
+        Some(local),
         legacy,
         grants.native_destinations.unwrap_or_default(),
         grants.prefer_node_inbox,
@@ -298,7 +311,7 @@ pub(crate) fn native_routes() -> io::Result<InboxRoutes> {
 
 pub(crate) fn native_routes_for(home: &str) -> io::Result<InboxRoutes> {
     let local = membership::nodes::load()?.map(|(local, _)| local.node_fp);
-    if local.as_deref() == Some(home) {
+    if local.as_deref().unwrap_or(STANDALONE_INBOX) == home {
         return native_routes();
     }
     let grants = Grants::load_or_empty()?;
