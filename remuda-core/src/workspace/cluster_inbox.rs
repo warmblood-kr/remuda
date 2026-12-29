@@ -104,9 +104,12 @@ impl WorkspaceInboxOp {
             InboxOp::List { .. }
                 | InboxOp::Send { .. }
                 | InboxOp::Reply { .. }
+                | InboxOp::DirectReply { .. }
+                | InboxOp::GuardedGroupReply { .. }
                 | InboxOp::SendMany { .. }
                 | InboxOp::ReplyMany { .. }
                 | InboxOp::Forward { .. }
+                | InboxOp::ScopedForward { .. }
                 | InboxOp::ThreadRoster { .. }
                 | InboxOp::ThreadSend { .. }
                 | InboxOp::ThreadAdmit { .. }

@@ -939,6 +939,9 @@ impl Image {
         if !matches!(caller.kind, CallerKind::Outside) {
             return Err("workspace inbox requires the local operator".into());
         }
+        if matches!(operation, InboxOp::ButlerTaskResult { .. }) {
+            return Err("task results require the local Butler tunnel".into());
+        }
         self.operator_inbox(operation, caller, None)
     }
 
@@ -962,10 +965,27 @@ impl Image {
         mailbox: String,
         request_id: Option<&str>,
     ) -> Result<String, String> {
-        if matches!(operation, InboxOp::SessionInbox { .. }) {
+        if matches!(
+            operation,
+            InboxOp::SessionInbox { .. } | InboxOp::ButlerTaskResult { .. }
+        ) {
             return Err("operator inbox access denied".into());
         }
         script::inbox::validate_paired_id(&operation, request_id)?;
+        let origin = if let Some(source) = operation.pinned_source() {
+            let origin = crate::cluster::membership::nodes::load()
+                .map_err(|error| error.to_string())?
+                .map_or_else(
+                    || remuda_core::workspace::cluster_inbox::STANDALONE_INBOX.to_owned(),
+                    |(identity, _)| identity.node_fp,
+                );
+            if source != origin {
+                return Err("operator inbox access denied".into());
+            }
+            Some(origin)
+        } else {
+            None
+        };
         let caller = CallerContext {
             kind: CallerKind::PairedInbox,
             ..CallerContext::default()
@@ -975,6 +995,7 @@ impl Image {
             caller,
             Some(ScopedInbox::Paired {
                 mailbox,
+                origin,
                 request_id: request_id.map(str::to_owned),
             }),
         )
@@ -990,6 +1011,7 @@ impl Image {
             operation,
             InboxOp::Archive { .. }
                 | InboxOp::History { .. }
+                | InboxOp::ButlerTaskResult { .. }
                 | InboxOp::Send { .. }
                 | InboxOp::Reply { .. }
         ) {
@@ -1015,6 +1037,18 @@ impl Image {
         caller: CallerContext,
         scope: Option<ScopedInbox>,
     ) -> Result<String, String> {
+        if matches!(
+            &operation,
+            InboxOp::GuardedGroupReply { .. } | InboxOp::ScopedForward { .. }
+        ) && !matches!(
+            &scope,
+            Some(ScopedInbox::Paired {
+                origin: Some(_),
+                ..
+            })
+        ) {
+            return Err("operator inbox access denied".into());
+        }
         script::inbox::validate(&operation)?;
         self.submit_inbox(InboxRequest::Operator { operation, scope }, caller)
     }

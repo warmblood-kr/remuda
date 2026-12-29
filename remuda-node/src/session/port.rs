@@ -210,7 +210,7 @@ pub(crate) fn daemon_is_definitively_gone(path: &Path, error: &std::io::Error) -
     false
 }
 
-pub(crate) fn socket_lock_is_free(socket: &Path) -> bool {
+pub fn socket_lock_is_free(socket: &Path) -> bool {
     #[cfg(unix)]
     {
         use std::os::fd::AsRawFd;

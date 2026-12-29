@@ -17,6 +17,9 @@ pub(crate) mod download;
 pub mod prepare_schedule;
 #[cfg(unix)]
 pub mod rollout;
+#[cfg(any(target_os = "macos", windows))]
+pub mod tray_login;
+pub(crate) mod update_progress;
 
 #[derive(serde::Deserialize, serde::Serialize)]
 pub struct RolloutOverview {
@@ -120,6 +123,7 @@ fn install_component(channel: &str, component: Option<&str>) -> Result<(), Strin
     }
     let product = component.unwrap_or("node");
     eprintln!("remuda: installing {product} on the {channel} channel…");
+    update_progress::report("download 0 ?");
     let status = installer
         .status()
         .map_err(|e| format!("cannot run the installer: {e}"))?;

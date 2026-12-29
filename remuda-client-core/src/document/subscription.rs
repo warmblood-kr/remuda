@@ -246,35 +246,42 @@ fn route<S: DocumentSource>(
         PollCadence::Local,
     );
 
+    // Discovery can block in the transport. Existing sources must still receive
+    // presentation receipts while the next peer snapshot is outstanding.
+    let (discovered, snapshots) = mpsc::sync_channel(1);
+    let discovery = source.clone();
+    std::thread::spawn(move || loop {
+        if discovered.send(discovery.discover()).is_err() {
+            break;
+        }
+        std::thread::sleep(Duration::from_secs(3));
+    });
+
     let mut peers = HashMap::<String, Arc<mpsc::Sender<Receipt>>>::new();
-    let mut next_discovery = Instant::now();
     loop {
-        if Instant::now() >= next_discovery {
-            if let Ok(available) = source.discover() {
+        if let Ok(Ok(available)) = snapshots.try_recv() {
+            {
+                let mut table = routes
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                table.expire(Instant::now());
+                peers.retain(|node, worker| available.contains(node) || table.retains(worker));
+            }
+            for fingerprint in available {
+                if let std::collections::hash_map::Entry::Vacant(entry) =
+                    peers.entry(fingerprint.clone())
                 {
-                    let mut table = routes
-                        .lock()
-                        .unwrap_or_else(|poisoned| poisoned.into_inner());
-                    table.expire(Instant::now());
-                    peers.retain(|node, worker| available.contains(node) || table.retains(worker));
-                }
-                for fingerprint in available {
-                    if let std::collections::hash_map::Entry::Vacant(entry) =
-                        peers.entry(fingerprint.clone())
-                    {
-                        if let Some(peer) = source.peer(fingerprint) {
-                            entry.insert(start_source(
-                                peer,
-                                documents.clone(),
-                                instance.clone(),
-                                &routes,
-                                PollCadence::Peer,
-                            ));
-                        }
+                    if let Some(peer) = source.peer(fingerprint) {
+                        entry.insert(start_source(
+                            peer,
+                            documents.clone(),
+                            instance.clone(),
+                            &routes,
+                            PollCadence::Peer,
+                        ));
                     }
                 }
             }
-            next_discovery = Instant::now() + Duration::from_secs(3);
         }
         match results.recv_timeout(Duration::from_millis(150)) {
             Ok(receipt) => {
@@ -383,6 +390,7 @@ fn serve<S: DocumentSource>(
 
 #[cfg(test)]
 mod tests {
+    mod multiple_origins;
     use super::*;
     use std::sync::atomic::AtomicBool;
     use std::sync::{Arc, Mutex};

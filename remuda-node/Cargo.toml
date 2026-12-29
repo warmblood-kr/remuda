@@ -47,6 +47,7 @@ bench = false
 
 [features]
 workspace-dist = []
+workspace-client-test-support = []
 http-test-support = []
 installer-probe-experimental = []
 

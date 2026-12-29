@@ -32,8 +32,13 @@ impl Inbox for Fixture {
             }
             InboxOp::ReplyEvents { .. } => json!({ "events": [], "after_seq": 0 }),
             InboxOp::Reply { .. } => return Ok(Response::Uncertain),
+            InboxOp::DirectReply { .. } | InboxOp::GuardedGroupReply { .. } => {
+                panic!("unexpected Native TUI reply request")
+            }
             InboxOp::ScheduledMail { .. } => panic!("unexpected schedule request"),
             InboxOp::SessionInbox { .. } => panic!("unexpected session inbox request"),
+            InboxOp::ButlerTaskResult { .. } => panic!("unexpected local Butler result request"),
+            InboxOp::ScopedForward { .. } => panic!("unexpected scoped Forward request"),
             InboxOp::ThreadRoster { .. }
             | InboxOp::ThreadSend { .. }
             | InboxOp::ThreadAdmit { .. }

@@ -94,3 +94,24 @@ pub use workspace::tui::permissions as permission_overlay;
 pub use platform::clock::{SystemClock, SystemWallClock};
 pub use session::input::BUSY_RETRY_MESSAGE;
 pub use terminal::terminal_size;
+
+/// Fixtures for tests of the separate Browser client.
+#[doc(hidden)]
+#[cfg(feature = "workspace-client-test-support")]
+pub mod workspace_client_test_support {
+    pub fn keymap(overrides: &str) -> crate::terminal::keybindings::Snapshot {
+        crate::terminal::keybindings::bundled_snapshot(overrides).unwrap()
+    }
+
+    pub fn install_tools(lua: &mlua::Lua) -> mlua::Result<()> {
+        crate::script::install_tools(lua)
+    }
+
+    pub fn daemon_is_definitively_gone(path: &std::path::Path, error: &std::io::Error) -> bool {
+        crate::session::port::daemon_is_definitively_gone(path, error)
+    }
+
+    pub fn display_cursor(screen: &vt100::Screen) -> (u16, u16) {
+        crate::session::pty::display_cursor(screen)
+    }
+}

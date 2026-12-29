@@ -8,7 +8,10 @@ use remuda_core::{protocol::Response, workspace::inbox::InboxOp};
 use serde::{Deserialize, Serialize};
 use std::io;
 
+mod forward;
+mod topics;
 mod workspace;
+pub use topics::{can_reply_all, group_reply_parent, topics, Topic};
 pub use workspace::{Coverage, WorkspaceHistory, WorkspaceReplyEvents};
 
 pub use remuda_core::workspace::catalog::Selection;
@@ -28,6 +31,14 @@ pub trait Inbox: Send + Sync {
             io::ErrorKind::Unsupported,
             "workspace Inbox v1 unavailable",
         ))
+    }
+
+    fn supports_direct_reply(&self) -> bool {
+        false
+    }
+
+    fn supports_thread_roster(&self) -> bool {
+        false
     }
 
     fn supports_attachments(&self) -> bool {
@@ -179,7 +190,7 @@ pub enum Request {
     Group(InboxOp),
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Default, Deserialize, Serialize)]
 pub struct Page {
     pub messages: Vec<Message>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -264,6 +275,8 @@ pub struct Recipient {
 
 #[derive(Clone, PartialEq, Eq, Deserialize, Serialize)]
 pub struct Sender {
+    #[serde(default, skip_serializing)]
+    pub id: Option<String>,
     pub alias: String,
     pub kind: Option<String>,
     pub host: Option<String>,
@@ -502,10 +515,14 @@ pub struct ScopedRequest {
     source: InboxSource,
     operation: InboxOp,
     request_id: Option<String>,
+    forward: Option<forward::ForwardSubmission>,
 }
 
 impl ScopedRequest {
     pub fn execute(&self, inbox: &dyn Inbox) -> Result<Reply, Failure> {
+        if self.uses_forward_confirmation() {
+            return self.confirm_forward(inbox);
+        }
         if let (InboxOp::ReplyAll { message_id, text }, Some(request_id)) =
             (&self.operation, &self.request_id)
         {
@@ -786,6 +803,7 @@ impl Request {
             source,
             operation,
             request_id,
+            forward: None,
         })
     }
 
@@ -808,6 +826,7 @@ impl Request {
             source,
             operation,
             request_id: Some(request_id),
+            forward: None,
         })
     }
 

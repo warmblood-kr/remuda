@@ -56,6 +56,12 @@ pub enum InboxOp {
         #[serde(skip_serializing_if = "Option::is_none")]
         after_seq: Option<u64>,
     },
+    /// Read a specifically granted result through the local Butler tunnel only.
+    ButlerTaskResult {
+        thread_id: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        event_id: Option<String>,
+    },
     Send {
         session: String,
         instance_id: String,
@@ -81,6 +87,16 @@ pub enum InboxOp {
         node: Option<String>,
         message_id: String,
         text: String,
+    },
+    /// A guarded use of the existing operator Reply from an exact F8 source.
+    DirectReply {
+        target: DirectReplyTarget,
+        action: DirectReplyAction,
+    },
+    /// A Native reply bound to an exact authoritative group audience.
+    GuardedGroupReply {
+        target: GroupReplyTarget,
+        action: GroupReplyAction,
     },
     SendMany {
         recipients: Vec<GroupRecipient>,
@@ -120,12 +136,77 @@ pub enum InboxOp {
     ScheduledMail {
         operation: ScheduleOp,
     },
+    ScopedForward {
+        target: ForwardTarget,
+        action: ForwardAction,
+    },
     Forward {
         message_id: String,
         recipients: Vec<GroupRecipient>,
         #[serde(skip_serializing_if = "Option::is_none")]
         text: Option<String>,
     },
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DirectReplyTarget {
+    pub source: String,
+    pub operator_id: String,
+    pub thread_id: String,
+    pub message_id: String,
+    pub recipient_id: String,
+    pub session: String,
+    pub instance_id: String,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "mode", rename_all = "snake_case", deny_unknown_fields)]
+pub enum DirectReplyAction {
+    Prepare,
+    Submit { text: String },
+    Confirm { text: String },
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GroupReplyTarget {
+    pub source: String,
+    pub operator_id: String,
+    pub thread_id: String,
+    pub message_id: String,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "mode", rename_all = "snake_case", deny_unknown_fields)]
+pub enum GroupReplyAction {
+    Prepare,
+    Submit { text: String, audience: String },
+    Confirm { text: String, audience: String },
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ForwardTarget {
+    pub source: String,
+    pub message_id: String,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "mode", rename_all = "snake_case", deny_unknown_fields)]
+pub enum ForwardAction {
+    Prepare,
+    Submit { intent: ForwardIntent },
+    Confirm { intent: ForwardIntent },
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ForwardIntent {
+    pub operator_id: String,
+    pub recipients: Vec<GroupRecipient>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -164,15 +245,38 @@ pub struct ThreadMember {
 }
 
 impl InboxOp {
+    /// Replies that require the Native scoped caller and an explicit source.
+    pub fn native_reply_source(&self) -> Option<&str> {
+        match self {
+            Self::DirectReply { target, .. } => Some(&target.source),
+            Self::GuardedGroupReply { target, .. } => Some(&target.source),
+            _ => None,
+        }
+    }
+
+    /// Operations whose source is part of the intent, rather than a routing hint.
+    pub fn pinned_source(&self) -> Option<&str> {
+        match self {
+            Self::ScopedForward { target, .. } => Some(&target.source),
+            _ => self.native_reply_source(),
+        }
+    }
+
     pub fn is_write(&self) -> bool {
         match self {
             Self::SessionInbox { .. }
             | Self::List { .. }
             | Self::Archive { .. }
             | Self::History { .. }
+            | Self::ButlerTaskResult { .. }
             | Self::Open { .. }
             | Self::ReplyEvents { .. }
             | Self::ThreadRoster { .. } => false,
+            Self::DirectReply { action, .. } => matches!(action, DirectReplyAction::Submit { .. }),
+            Self::GuardedGroupReply { action, .. } => {
+                matches!(action, GroupReplyAction::Submit { .. })
+            }
+            Self::ScopedForward { action, .. } => matches!(action, ForwardAction::Submit { .. }),
             Self::ScheduledMail { operation } => operation.is_write(),
             _ => true,
         }
@@ -187,10 +291,13 @@ impl std::fmt::Debug for InboxOp {
             Self::List { .. } => "InboxOp::List",
             Self::Archive { .. } => "InboxOp::Archive",
             Self::History { .. } => "InboxOp::History",
+            Self::ButlerTaskResult { .. } => "InboxOp::ButlerTaskResult",
             Self::Send { .. } => "InboxOp::Send",
             Self::Open { .. } => "InboxOp::Open",
             Self::ReplyEvents { .. } => "InboxOp::ReplyEvents",
             Self::Reply { .. } => "InboxOp::Reply",
+            Self::DirectReply { .. } => "InboxOp::DirectReply",
+            Self::GuardedGroupReply { .. } => "InboxOp::GuardedGroupReply",
             Self::SendMany { .. } => "InboxOp::SendMany",
             Self::ReplyAll { .. } => "InboxOp::ReplyAll",
             Self::ReplyMany { .. } => "InboxOp::ReplyMany",
@@ -199,6 +306,7 @@ impl std::fmt::Debug for InboxOp {
             Self::ThreadAdmit { .. } => "InboxOp::ThreadAdmit",
             Self::ThreadRemove { .. } => "InboxOp::ThreadRemove",
             Self::ScheduledMail { .. } => "InboxOp::ScheduledMail",
+            Self::ScopedForward { .. } => "InboxOp::ScopedForward",
             Self::Forward { .. } => "InboxOp::Forward",
         })
     }

@@ -231,7 +231,7 @@ The list uses the configured release channel or mod source. It also shows an
 app on another channel when that app is uninstalled and the preferred channel
 has no release. Choose that channel explicitly when installing it.
 
-Run `remuda app` to see the Browser GUI and TUI, their installed versions,
+Run `remuda app` to see Browser, TUI and Tray, their installed versions,
 the latest stable and nightly releases for this platform, and which channel
 each app follows for updates. Run
 `remuda mod` to see known and installed mods and the versions available
@@ -259,14 +259,25 @@ terminal equivalent is `remuda upgrade --status`. The GUI follows its own
 release channel. Use `remuda app browser rollback` to activate the previous
 installed app.
 
-On macOS and Windows, run `remuda tray` to start the desktop tray. Its menu
+The standalone Browser repository can publish the GUI, TUI and Tray
+separately from Node. When your channel's Browser-owned packages are
+available, first update an older CLI with `remuda upgrade --no-reload` and
+use `remuda app browser upgrade` or `remuda app tui upgrade`. This leaves the
+running daemon in place. The CLI can still use the retained downloads for
+platforms and channels awaiting the transition. An installed app keeps its
+own channel and can roll back to its previous version.
+
+On macOS and Windows, install the Tray with `remuda app tray install` when it
+appears for your channel, then run the existing `remuda tray` command.
+Its menu
 shows the Node and Browser actions available on this device. A Node-only
 desktop can check daemon status, start or stop the Node, update it, and copy a
 Browser pairing link. When Browser is installed, the same icon opens the local
 workspace, connects to a remote node, and manages Browser updates. Invitations
 can then also be shown as a QR code.
 
-**Quit Tray** removes the icon while the Node keeps serving its sessions.
+After a Tray upgrade or rollback, select **Quit Tray** and run `remuda tray`
+again to load the selected version. The Node keeps serving its sessions.
 **Stop Node…** asks for confirmation before ending those sessions. A headless
 Node can run the daemon and session host as before.
 
@@ -446,6 +457,8 @@ exercised rather than merely present. [`docs/steps/014`](steps/014-a-tool-regist
 has the ruling and the ceilings.
 
 ## Architecture
+
+See the [component inventory](component-inventory.md) for current runtime responsibilities and source entry points.
 
 The target architecture groups sessions, workspaces, document delivery, Drive,
 and cluster access by responsibility. GUI and TUI already share workspace

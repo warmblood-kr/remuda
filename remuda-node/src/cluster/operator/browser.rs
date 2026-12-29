@@ -595,7 +595,7 @@ pub fn read_cluster_session_file(
     read_cluster_session_file_limit(fingerprint, session, instance, uri, OPEN_DOCUMENT_MAX_BYTES)
 }
 
-pub(crate) fn read_cluster_session_file_limit(
+pub fn read_cluster_session_file_limit(
     fingerprint: &str,
     session: &str,
     instance: &str,
@@ -640,7 +640,7 @@ pub fn read_session_file_using<E>(
     )
 }
 
-pub(crate) fn read_session_file_using_limit<E>(
+pub fn read_session_file_using_limit<E>(
     session: &str,
     instance: &str,
     uri: &str,

@@ -105,3 +105,59 @@ fn selected_inbox_keeps_the_exact_profile_scope_at_the_shared_boundary() {
     assert!(matches!(result, Ok(Reply::Page(page)) if page.previous_before_seq == Some(9)));
     assert_eq!(connection.legacy.load(Ordering::Relaxed), 0);
 }
+
+#[test]
+fn overview_preserves_origin_coverage_and_the_gui_keeps_legacy_fallback() {
+    let connection = Connection {
+        legacy: AtomicUsize::new(0),
+        respond: |op| {
+            assert!(matches!(op, WorkspaceInboxOp::History {
+                direction: HistoryDirection::Older,
+                cursors,
+                only_sources: None,
+            } if cursors["late"].before_seq == Some(9)));
+            Ok(Response::Value(
+                serde_json::json!({
+                    "messages": [], "topics": [], "more_newer": false,
+                    "cursors": {
+                        "answered": {"loaded": true, "before_seq": 1},
+                        "late": {"loaded": true, "before_seq": 9}
+                    },
+                    "coverage": {
+                        "answered": "ok", "late": "deferred", "old": "legacy",
+                        "offline": "unavailable", "blocked": "denied"
+                    }
+                })
+                .to_string(),
+            ))
+        },
+    };
+    let request = WorkspaceInboxOp::History {
+        direction: HistoryDirection::Older,
+        cursors: [(
+            "late".into(),
+            HistoryCursor {
+                loaded: true,
+                before_seq: Some(9),
+                newest_seq: Some(33),
+            },
+        )]
+        .into(),
+        only_sources: None,
+    };
+    assert_eq!(
+        WorkspaceHistory::load(&connection, &request)
+            .err()
+            .unwrap()
+            .kind(),
+        io::ErrorKind::Unsupported
+    );
+    let history = WorkspaceHistory::load_partial(&connection, &request).unwrap();
+    assert_eq!(history.coverage["answered"], Coverage::Ok);
+    assert_eq!(history.coverage["old"], Coverage::Legacy);
+    assert_eq!(history.coverage["offline"], Coverage::Unavailable);
+    assert_eq!(history.coverage["blocked"], Coverage::Denied);
+    assert_eq!(history.cursors["answered"].before_seq, Some(1));
+    assert_eq!(history.cursors["late"].before_seq, Some(9));
+    assert!(history.into_page().messages.is_empty());
+}

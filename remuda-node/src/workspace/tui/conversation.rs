@@ -822,14 +822,14 @@ impl Conversation {
     }
 }
 
-fn plain_row(text: &str, width: usize) -> String {
+pub(super) fn plain_row(text: &str, width: usize) -> String {
     plain_lines(text, width)
         .into_iter()
         .next()
         .unwrap_or_default()
 }
 
-fn plain_lines(text: &str, width: usize) -> Vec<String> {
+pub(super) fn plain_lines(text: &str, width: usize) -> Vec<String> {
     let mut result = vec![String::new()];
     let mut used = 0;
     for cluster in strip_terminal_controls(text).graphemes(true) {

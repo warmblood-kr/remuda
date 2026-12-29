@@ -6,6 +6,7 @@ mod conversation;
 pub(crate) mod documents;
 pub mod entry;
 pub mod local;
+mod overview;
 pub mod permissions;
 use self::{cluster as cluster_tui, documents as tui_documents, local as tui};
 use crate::connection::ssh::SshWorkspace;

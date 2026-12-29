@@ -171,7 +171,11 @@ pub(crate) struct StateLock(File);
 #[cfg(windows)]
 impl StateLock {
     pub(crate) fn acquire(dir: &Path) -> io::Result<Self> {
-        let path = dir.join("identity.lock");
+        Self::acquire_named(dir, "identity.lock")
+    }
+
+    pub(crate) fn acquire_named(dir: &Path, filename: &str) -> io::Result<Self> {
+        let path = dir.join(filename);
         let file = windows::create_or_open_lock(&path).map_err(|error| {
             io::Error::new(
                 error.kind(),
@@ -453,7 +457,11 @@ pub(crate) struct StateLock(File);
 #[cfg(not(windows))]
 impl StateLock {
     pub(crate) fn acquire(dir: &Path) -> io::Result<Self> {
-        let path = dir.join("identity.lock");
+        Self::acquire_named(dir, "identity.lock")
+    }
+
+    pub(crate) fn acquire_named(dir: &Path, filename: &str) -> io::Result<Self> {
+        let path = dir.join(filename);
         let mut options = OpenOptions::new();
         options.read(true).write(true).create(true).truncate(false);
         #[cfg(unix)]
