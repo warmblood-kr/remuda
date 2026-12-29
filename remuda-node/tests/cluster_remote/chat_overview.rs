@@ -834,9 +834,9 @@ fn selected_guarded_group_reply_has_one_recipient_and_read_only_confirmation() {
 #[test]
 #[ignore = "requires the real Butler mod in REMUDA_BUTLER_MAIL_TEST_REPO"]
 fn guarded_removal_confirms_the_exact_request_after_response_loss() {
-    use remuda::workspace::inbox::{GroupRemoval, InboxSource, NativeInbox, RemovalOutcome};
+    use remuda::workspace::inbox::{GroupRemoval, NativeInbox, RemovalOutcome};
     use remuda_core::workspace::inbox::{
-        GroupRecipient, GroupReplyTarget, InboxOp, RecipientRole, ThreadRemovalIntent,
+        GroupRecipient, GroupReplyTarget, RecipientRole, ThreadRemovalIntent,
     };
 
     let repo = PathBuf::from(std::env::var_os("REMUDA_BUTLER_MAIL_TEST_REPO").unwrap());
@@ -924,11 +924,22 @@ fn guarded_removal_confirms_the_exact_request_after_response_loss() {
         eval_node(&authority, "return tostring(remuda._qa_remove_submits)"),
         "1"
     );
+    assert_removed_from_roster(&authority, &peer, &native);
+}
+
+fn assert_removed_from_roster(
+    authority: &Node,
+    peer: &Node,
+    native: &remuda::workspace::inbox::NativeInbox,
+) {
+    use remuda::workspace::inbox::InboxSource;
+    use remuda_core::workspace::inbox::InboxOp;
+
     let source = InboxSource::local(authority.fingerprint());
     let removed = remuda::workspace::inbox::Request::Group(InboxOp::ThreadRoster {
         message_id: GUARDED_GROUP_ROOT.into(),
     })
-    .read_at(&native, &source, None)
+    .read_at(native, &source, None)
     .unwrap_or_else(|error| panic!("{}", error.message));
     let remuda::workspace::inbox::Reply::ThreadRoster(roster) = removed else {
         panic!("expected exact roster");
