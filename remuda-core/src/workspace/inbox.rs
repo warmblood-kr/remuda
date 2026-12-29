@@ -359,6 +359,8 @@ pub enum RecipientRole {
 pub struct ThreadRoster {
     pub revision: u64,
     pub can_manage: bool,
+    #[serde(default)]
+    pub guarded_membership: bool,
     pub members: Vec<ThreadMember>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub active_recipients: Option<Vec<GroupRecipient>>,

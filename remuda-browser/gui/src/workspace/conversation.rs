@@ -1179,6 +1179,7 @@ impl Conversation {
         }
         match result {
             Ok(inbox::Reply::Page(_)) => return false,
+            Ok(inbox::Reply::ParticipantRemoved) => {}
             Ok(inbox::Reply::ThreadRoster(roster)) => {
                 if request.is_write() {
                     self.pending_write = None;
@@ -3008,16 +3009,14 @@ impl LocalGui {
                         };
                         pane.child(
                             action_button("conversation-retry-send", label, false)
-                            .disabled(busy || !current)
-                            .on_click(cx.listener(
-                                move |this, _, window, cx| {
+                                .disabled(busy || !current)
+                                .on_click(cx.listener(move |this, _, window, cx| {
                                     this.dispatch_conversation(
                                         ConversationRequest::ScopedMail(pending.clone()),
                                         window,
                                         cx,
                                     );
-                                },
-                            )),
+                                })),
                         )
                     })
                     .when(state.unconfirmed && state.pending_write.is_none(), |pane| {

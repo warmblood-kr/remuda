@@ -324,6 +324,31 @@ impl Sender {
 }
 
 impl Message {
+    pub fn group_target_at(
+        &self,
+        source: &InboxSource,
+        thread_id: &str,
+    ) -> Option<remuda_core::workspace::inbox::GroupReplyTarget> {
+        if self.storage_node()? != source.destination()
+            || self.thread_id != thread_id
+            || self.receipt_of.is_some()
+        {
+            return None;
+        }
+        let operator = std::iter::once(&self.from)
+            .chain(self.recipients.iter().map(|recipient| &recipient.address))
+            .find(|address| {
+                address.kind.as_deref() == Some("operator")
+                    && address.host.as_deref() == Some("local")
+            })?;
+        Some(remuda_core::workspace::inbox::GroupReplyTarget {
+            source: source.destination().to_owned(),
+            operator_id: operator.id.clone()?,
+            thread_id: thread_id.to_owned(),
+            message_id: self.message_id.clone(),
+        })
+    }
+
     pub fn same_thread(&self, other: &Self) -> bool {
         self.storage_node() == other.storage_node() && self.thread_id == other.thread_id
     }
@@ -354,6 +379,7 @@ pub enum Reply {
     Opened(Box<Message>),
     Sent { message_id: String, queued: bool },
     ThreadRoster(ThreadRoster),
+    ParticipantRemoved,
 }
 
 /// A single authorized Inbox endpoint and its view of the selected counterpart.
@@ -520,6 +546,7 @@ pub struct ScopedRequest {
     request_id: Option<String>,
     forward: Option<forward::ForwardSubmission>,
     compose: Option<compose::PreparedCompose>,
+    removal: Option<removal::ScopedRemoval>,
 }
 
 impl ScopedRequest {
@@ -809,6 +836,7 @@ impl Request {
             request_id,
             forward: None,
             compose: None,
+            removal: None,
         })
     }
 
@@ -833,6 +861,7 @@ impl Request {
             request_id: Some(request_id),
             forward: None,
             compose: None,
+            removal: None,
         })
     }
 
@@ -912,7 +941,7 @@ impl Request {
                 }
             }
             Reply::Opened(message) => message.source = Some(source.clone()),
-            Reply::Sent { .. } | Reply::ThreadRoster(_) => {}
+            Reply::Sent { .. } | Reply::ThreadRoster(_) | Reply::ParticipantRemoved => {}
         }
         Ok(reply)
     }
