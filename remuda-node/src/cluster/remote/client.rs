@@ -192,7 +192,6 @@ impl ClusterClient {
         let deadline = self
             .request_deadline
             .map_or(own_deadline, |limit| own_deadline.min(limit));
-        remaining(deadline)?;
         frame::reject_low_order_dh(our_static_private, pinned_peer_static)
             .map_err(|_| ClientError::Crypto)?;
         if payload.len() > frame::MAX_REQUEST_PAYLOAD {
@@ -206,8 +205,8 @@ impl ClusterClient {
             .min(self.timeouts.connect)
             .max(Duration::from_millis(1));
         let mut stream = TcpStream::connect_timeout(&peer, connect_timeout).map_err(map_io)?;
-        remaining(deadline)?;
-        self.exchange(&mut stream, sealed, &body, deadline, view)
+        let remaining_total = remaining(deadline)?;
+        self.exchange(&mut stream, sealed, &body, remaining_total, view)
     }
 
     fn exchange(
@@ -215,18 +214,19 @@ impl ClusterClient {
         stream: &mut TcpStream,
         sealed: frame::SealedRequest,
         body: &[u8],
-        deadline: Instant,
+        watchdog_after: Duration,
         view: bool,
     ) -> Result<Vec<u8>, ClientError> {
         let timed_out = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let timer_stream = stream.try_clone().map_err(map_io)?;
         let timer_flag = timed_out.clone();
         let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let shared_deadline = self.request_deadline;
         let watchdog = std::thread::spawn(move || {
-            if done_rx
-                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
-                .is_err()
-            {
+            let wait = shared_deadline.map_or(watchdog_after, |limit| {
+                watchdog_after.min(limit.saturating_duration_since(Instant::now()))
+            });
+            if done_rx.recv_timeout(wait).is_err() {
                 timer_flag.store(true, std::sync::atomic::Ordering::SeqCst);
                 let _ = timer_stream.shutdown(Shutdown::Both);
             }
