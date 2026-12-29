@@ -168,7 +168,7 @@ fn unsupported(reason: &str) -> bool {
         first,
         "unknown operator mail request" | "runtime error: unknown operator mail request"
     ) || first.starts_with("unknown variant `scoped_compose`, expected ")
-        || first.starts_with("could not read the request: unknown variant `scoped_compose`")
+        || first.contains("could not read the request: unknown variant `scoped_compose`")
 }
 
 fn call(
