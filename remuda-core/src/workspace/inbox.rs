@@ -223,6 +223,11 @@ pub enum GroupReplyAction {
         text: String,
         audience: String,
     },
+    /// Invite one exact new participant and send to the reviewed group.
+    Admit {
+        recipient: GroupRecipient,
+        intent: GroupReplySubsetIntent,
+    },
     SelectedSubset {
         recipients: Vec<GroupRecipient>,
         intent: GroupReplySubsetIntent,
@@ -247,6 +252,10 @@ impl GroupReplyAction {
                     intent: GroupReplySubsetIntent::Prepare,
                     ..
                 }
+                | Self::Admit {
+                    intent: GroupReplySubsetIntent::Prepare,
+                    ..
+                }
         )
     }
 
@@ -256,6 +265,10 @@ impl GroupReplyAction {
             Self::Submit { .. }
                 | Self::SubmitSelected { .. }
                 | Self::SelectedSubset {
+                    intent: GroupReplySubsetIntent::Submit { .. },
+                    ..
+                }
+                | Self::Admit {
                     intent: GroupReplySubsetIntent::Submit { .. },
                     ..
                 }

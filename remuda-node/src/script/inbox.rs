@@ -71,6 +71,16 @@ fn valid_group_recipients(recipients: &[GroupRecipient]) -> bool {
             .any(|recipient| recipient.role == RecipientRole::To)
 }
 
+fn valid_group_reply_intent(intent: &GroupReplySubsetIntent) -> bool {
+    match intent {
+        GroupReplySubsetIntent::Prepare => true,
+        GroupReplySubsetIntent::Submit { text, audience }
+        | GroupReplySubsetIntent::Confirm { text, audience } => {
+            valid_body(text) && !audience.is_empty() && audience.len() <= BODY_LIMIT
+        }
+    }
+}
+
 fn valid_scoped_operation(operation: &InboxOp) -> bool {
     match operation {
         InboxOp::ScopedForward { target, action } => {
@@ -123,15 +133,12 @@ fn valid_scoped_operation(operation: &InboxOp) -> bool {
                             && recipients
                                 .iter()
                                 .all(|recipient| recipient.role == RecipientRole::To)
-                            && match intent {
-                                GroupReplySubsetIntent::Prepare => true,
-                                GroupReplySubsetIntent::Submit { text, audience }
-                                | GroupReplySubsetIntent::Confirm { text, audience } => {
-                                    valid_body(text)
-                                        && !audience.is_empty()
-                                        && audience.len() <= BODY_LIMIT
-                                }
-                            }
+                            && valid_group_reply_intent(intent)
+                    }
+                    GroupReplyAction::Admit { recipient, intent } => {
+                        valid_recipient(recipient)
+                            && recipient.role == RecipientRole::To
+                            && valid_group_reply_intent(intent)
                     }
                     GroupReplyAction::Prepare => true,
                     GroupReplyAction::PrepareSelected { recipient } => {
@@ -489,6 +496,59 @@ pub(super) fn receive_peer(lua: &Lua, payload: &str, source: &str) -> mlua::Resu
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn explicit_admission_has_its_own_validated_to_only_phase() {
+        use remuda_core::workspace::inbox::GroupReplyTarget;
+        let target = GroupReplyTarget {
+            source: "origin".into(),
+            operator_id: "operator".into(),
+            thread_id: "root".into(),
+            message_id: "parent".into(),
+        };
+        let operation = |role, intent| InboxOp::GuardedGroupReply {
+            target: target.clone(),
+            action: GroupReplyAction::Admit {
+                recipient: GroupRecipient {
+                    session: "new-member".into(),
+                    instance_id: "new-instance".into(),
+                    node: None,
+                    role,
+                },
+                intent,
+            },
+        };
+        let prepare = operation(RecipientRole::To, GroupReplySubsetIntent::Prepare);
+        let submitted = operation(
+            RecipientRole::To,
+            GroupReplySubsetIntent::Submit {
+                text: "Welcome".into(),
+                audience: "approved".into(),
+            },
+        );
+        let confirm = operation(
+            RecipientRole::To,
+            GroupReplySubsetIntent::Confirm {
+                text: "Welcome".into(),
+                audience: "approved".into(),
+            },
+        );
+        assert!(validate(&prepare).is_ok() && validate_paired_id(&prepare, None).is_ok());
+        assert!(!prepare.is_write() && submitted.is_write() && !confirm.is_write());
+        assert!(
+            validate(&submitted).is_ok()
+                && validate_paired_id(&submitted, Some("one-invite")).is_ok()
+        );
+        assert!(validate_paired_id(&confirm, None).is_err());
+        assert!(validate(&operation(
+            RecipientRole::Cc,
+            GroupReplySubsetIntent::Prepare
+        ))
+        .is_err());
+        assert!(serde_json::to_string(&prepare)
+            .unwrap()
+            .contains("\"mode\":\"admit\""));
+    }
 
     #[test]
     fn guarded_removal_is_native_exact_and_confirmation_is_read_only() {
