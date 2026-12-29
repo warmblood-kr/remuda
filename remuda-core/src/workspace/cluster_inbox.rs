@@ -107,6 +107,7 @@ impl WorkspaceInboxOp {
                 | InboxOp::DirectReply { .. }
                 | InboxOp::GuardedGroupReply { .. }
                 | InboxOp::SendMany { .. }
+                | InboxOp::ScopedCompose { .. }
                 | InboxOp::ReplyMany { .. }
                 | InboxOp::Forward { .. }
                 | InboxOp::ScopedForward { .. }

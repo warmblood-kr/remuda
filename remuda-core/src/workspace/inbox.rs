@@ -98,6 +98,10 @@ pub enum InboxOp {
         target: GroupReplyTarget,
         action: GroupReplyAction,
     },
+    ScopedCompose {
+        target: ComposeTarget,
+        action: ComposeAction,
+    },
     SendMany {
         recipients: Vec<GroupRecipient>,
         text: String,
@@ -151,6 +155,40 @@ pub enum InboxOp {
         #[serde(skip_serializing_if = "Option::is_none")]
         text: Option<String>,
     },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ComposeTarget {
+    pub source: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub topic: Option<TopicRoster>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TopicRoster {
+    pub parent_id: String,
+    pub revision: u64,
+    pub active: Vec<GroupRecipient>,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "mode", rename_all = "snake_case", deny_unknown_fields)]
+pub enum ComposeAction {
+    Prepare,
+    Submit { intent: ComposeIntent },
+    Confirm { intent: ComposeIntent },
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ComposeIntent {
+    pub operator_id: String,
+    pub recipients: Vec<GroupRecipient>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub subject: Option<String>,
+    pub text: String,
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -376,6 +414,7 @@ impl InboxOp {
     pub fn native_reply_source(&self) -> Option<&str> {
         match self {
             Self::DirectReply { target, .. } => Some(&target.source),
+            Self::ScopedCompose { target, .. } => Some(&target.source),
             Self::GuardedGroupReply { target, .. } | Self::GuardedThreadRemove { target, .. } => {
                 Some(&target.source)
             }
@@ -407,6 +446,7 @@ impl InboxOp {
                 matches!(action, ThreadRemovalAction::Submit { .. })
             }
             Self::ScopedForward { action, .. } => matches!(action, ForwardAction::Submit { .. }),
+            Self::ScopedCompose { action, .. } => matches!(action, ComposeAction::Submit { .. }),
             Self::ScheduledMail { operation } => operation.is_write(),
             _ => true,
         }
@@ -429,6 +469,7 @@ impl std::fmt::Debug for InboxOp {
             Self::DirectReply { .. } => "InboxOp::DirectReply",
             Self::GuardedGroupReply { .. } => "InboxOp::GuardedGroupReply",
             Self::SendMany { .. } => "InboxOp::SendMany",
+            Self::ScopedCompose { .. } => "InboxOp::ScopedCompose",
             Self::ReplyAll { .. } => "InboxOp::ReplyAll",
             Self::ReplyMany { .. } => "InboxOp::ReplyMany",
             Self::ThreadRoster { .. } => "InboxOp::ThreadRoster",

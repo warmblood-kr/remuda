@@ -1042,6 +1042,7 @@ impl Image {
             InboxOp::GuardedGroupReply { .. }
                 | InboxOp::GuardedThreadRemove { .. }
                 | InboxOp::ScopedForward { .. }
+                | InboxOp::ScopedCompose { .. }
         ) && !matches!(
             &scope,
             Some(ScopedInbox::Paired {

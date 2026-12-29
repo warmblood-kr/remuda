@@ -41,6 +41,7 @@ impl Inbox for Fixture {
             InboxOp::SessionInbox { .. } => panic!("unexpected session inbox request"),
             InboxOp::ButlerTaskResult { .. } => panic!("unexpected local Butler result request"),
             InboxOp::ScopedForward { .. } => panic!("unexpected scoped Forward request"),
+            InboxOp::ScopedCompose { .. } => panic!("unexpected scoped compose request"),
             InboxOp::ThreadRoster { .. }
             | InboxOp::ThreadSend { .. }
             | InboxOp::ThreadAdmit { .. }

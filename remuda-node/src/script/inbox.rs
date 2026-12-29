@@ -3,8 +3,8 @@
 use mlua::{Function, Lua, Table, Value};
 use remuda_core::workspace::{
     inbox::{
-        DirectReplyAction, ForwardAction, GroupRecipient, GroupReplyAction, GroupReplySubsetIntent,
-        InboxOp, RecipientRole, ThreadRemovalAction,
+        ComposeAction, ComposeTarget, DirectReplyAction, ForwardAction, GroupRecipient,
+        GroupReplyAction, GroupReplySubsetIntent, InboxOp, RecipientRole, ThreadRemovalAction,
     },
     schedule::ScheduleOp,
 };
@@ -81,8 +81,32 @@ fn valid_group_reply_intent(intent: &GroupReplySubsetIntent) -> bool {
     }
 }
 
+fn valid_compose_operation(target: &ComposeTarget, action: &ComposeAction) -> bool {
+    valid_identity(&target.source)
+        && target.topic.as_ref().is_none_or(|topic| {
+            valid_identity(&topic.parent_id)
+                && valid_cursor(topic.revision)
+                && valid_explicit_recipients(&topic.active)
+                && topic
+                    .active
+                    .iter()
+                    .all(|recipient| recipient.role == RecipientRole::To)
+        })
+        && match action {
+            ComposeAction::Prepare => true,
+            ComposeAction::Submit { intent } | ComposeAction::Confirm { intent } => {
+                valid_identity(&intent.operator_id)
+                    && valid_group_recipients(&intent.recipients)
+                    && valid_body(&intent.text)
+                    && intent.subject.as_deref().is_none_or(valid_subject)
+                    && (target.topic.is_none() || intent.subject.is_some())
+            }
+        }
+}
+
 fn valid_scoped_operation(operation: &InboxOp) -> bool {
     match operation {
+        InboxOp::ScopedCompose { target, action } => valid_compose_operation(target, action),
         InboxOp::ScopedForward { target, action } => {
             valid_identity(&target.source)
                 && valid_identity(&target.message_id)
@@ -175,6 +199,7 @@ pub(super) fn validate(operation: &InboxOp) -> Result<(), String> {
         InboxOp::ScheduledMail { operation } => return operation.validate(),
         InboxOp::ScopedForward { .. }
         | InboxOp::DirectReply { .. }
+        | InboxOp::ScopedCompose { .. }
         | InboxOp::GuardedGroupReply { .. }
         | InboxOp::GuardedThreadRemove { .. } => valid_scoped_operation(operation),
         InboxOp::SessionInbox {
@@ -334,6 +359,7 @@ pub(super) fn validate_paired_id(operation: &InboxOp, id: Option<&str>) -> Resul
     }
     let prepare = match operation {
         InboxOp::ScopedForward { action, .. } => Some(matches!(action, ForwardAction::Prepare)),
+        InboxOp::ScopedCompose { action, .. } => Some(matches!(action, ComposeAction::Prepare)),
         InboxOp::DirectReply { action, .. } => Some(matches!(action, DirectReplyAction::Prepare)),
         InboxOp::GuardedGroupReply { action, .. } => Some(action.is_prepare()),
         InboxOp::GuardedThreadRemove { .. } => Some(false),
