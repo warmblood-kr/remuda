@@ -800,6 +800,23 @@ fn selected_guarded_group_reply_has_one_recipient_and_read_only_confirmation() {
           assert(sent.to[1].instance_id==recipient.instance_id)
         end
         assert(assert(db:query("SELECT count(*) AS count FROM peer_group_outbox WHERE message_id=?",{{stored.message_id}}))[1].count==0)
+        local subset={{mode="selected_subset",recipients={{recipient,remote}},intent={{mode="prepare"}}}}
+        local preview=selected(owner,target,subset)
+        assert(preview.selected_group=="ready" and #remuda.json.decode(preview.audience)[3]==2)
+        subset.intent={{mode="submit",audience=ready.audience,text="subset reply"}}
+        assert(selected(owner,target,subset,"subset-id").selected_group=="stale")
+        subset.intent.audience=preview.audience
+        local saved=selected(owner,target,subset,"subset-id")
+        assert(saved.selected_group=="confirmed",remuda.json.encode(saved))
+        assert(selected(owner,target,subset,"subset-id").message_id==saved.message_id)
+        subset.intent.mode="confirm"
+        assert(selected(owner,target,subset,"subset-id").message_id==saved.message_id)
+        subset.recipients[2]=removed
+        assert(selected(owner,target,subset,"subset-id").selected_group=="unconfirmed")
+        subset.intent={{mode="prepare"}}
+        assert(selected(owner,target,subset).selected_group=="read_only")
+        assert(assert(db:query("SELECT count(*) AS count FROM peer_group_outbox WHERE message_id=?",{{saved.message_id}}))[1].count==1)
+        assert(assert(store.managed_thread(db, authority.."/"..target.thread_id)).revision==1)
         return 'exact'
     "#
         ),

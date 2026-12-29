@@ -203,15 +203,43 @@ pub enum GroupReplyAction {
         text: String,
         audience: String,
     },
+    SelectedSubset {
+        recipients: Vec<GroupRecipient>,
+        intent: GroupReplySubsetIntent,
+    },
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "mode", rename_all = "snake_case", deny_unknown_fields)]
+pub enum GroupReplySubsetIntent {
+    Prepare,
+    Submit { text: String, audience: String },
+    Confirm { text: String, audience: String },
 }
 
 impl GroupReplyAction {
     pub fn is_prepare(&self) -> bool {
-        matches!(self, Self::Prepare | Self::PrepareSelected { .. })
+        matches!(
+            self,
+            Self::Prepare
+                | Self::PrepareSelected { .. }
+                | Self::SelectedSubset {
+                    intent: GroupReplySubsetIntent::Prepare,
+                    ..
+                }
+        )
     }
 
     pub fn is_submission(&self) -> bool {
-        matches!(self, Self::Submit { .. } | Self::SubmitSelected { .. })
+        matches!(
+            self,
+            Self::Submit { .. }
+                | Self::SubmitSelected { .. }
+                | Self::SelectedSubset {
+                    intent: GroupReplySubsetIntent::Submit { .. },
+                    ..
+                }
+        )
     }
 }
 
