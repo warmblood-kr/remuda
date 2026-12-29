@@ -950,3 +950,53 @@ fn assert_removed_from_roster(
         .iter()
         .all(|member| member.node != Some(peer.fingerprint())));
 }
+
+#[test]
+#[ignore = "one isolated unclustered Node with real Butler"]
+fn shared_new_chat_uses_one_default_source_on_a_standalone_node() {
+    use remuda::workspace::inbox::{NativeInbox, Reply, Request as MailRequest};
+    use remuda_core::workspace::{
+        cluster_inbox::STANDALONE_INBOX,
+        inbox::{GroupRecipient, InboxOp, RecipientRole},
+    };
+    let repo = PathBuf::from(std::env::var_os("REMUDA_BUTLER_MAIL_TEST_REPO").unwrap());
+    let standalone = Node::start_fixture(
+        "one-inbox-new-chat",
+        PathBuf::from(env!("CARGO_BIN_EXE_remuda")),
+        vec![(
+            "REMUDA_BUTLER_OPERATOR_MAILBOX_ID".into(),
+            INBOX_TEST_OWNER.into(),
+        )],
+        None,
+        false,
+    );
+    let instance = boot_group_butler(&standalone, &repo);
+    let request = MailRequest::Group(InboxOp::SendMany {
+        subject: None,
+        recipients: vec![GroupRecipient {
+            node: None,
+            session: "butler".into(),
+            instance_id: instance,
+            role: RecipientRole::To,
+        }],
+        text: "A new chat on one source".into(),
+    });
+    let native = NativeInbox::new(&remuda::daemon::socket_path_in(
+        &standalone.runtime,
+        &standalone.name,
+    ));
+    let prepared = request
+        .prepare_chat(&native)
+        .unwrap_or_else(|error| panic!("{}", error.message));
+    assert_eq!(prepared.source().destination(), STANDALONE_INBOX);
+    let Reply::Sent { message_id, queued } = prepared
+        .execute(&native)
+        .unwrap_or_else(|error| panic!("{}", error.message))
+    else {
+        panic!("expected committed root")
+    };
+    assert!(!queued && group_butler_row(&standalone, &message_id).is_object());
+    println!(
+        "The same New Chat preparation used the standalone default mailbox as a single source"
+    );
+}
