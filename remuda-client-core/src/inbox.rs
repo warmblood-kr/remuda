@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use std::io;
 
 mod compose;
+mod explicit_reply;
 mod forward;
 mod removal;
 mod topics;
@@ -547,6 +548,7 @@ pub struct ScopedRequest {
     forward: Option<forward::ForwardSubmission>,
     compose: Option<compose::PreparedCompose>,
     removal: Option<removal::ScopedRemoval>,
+    explicit_reply: Option<explicit_reply::ExplicitReply>,
 }
 
 impl ScopedRequest {
@@ -837,6 +839,7 @@ impl Request {
             forward: None,
             compose: None,
             removal: None,
+            explicit_reply: None,
         })
     }
 
@@ -862,6 +865,7 @@ impl Request {
             forward: None,
             compose: None,
             removal: None,
+            explicit_reply: None,
         })
     }
 

@@ -159,6 +159,9 @@ fn valid_scoped_operation(operation: &InboxOp) -> bool {
                                 .all(|recipient| recipient.role == RecipientRole::To)
                             && valid_group_reply_intent(intent)
                     }
+                    GroupReplyAction::ExplicitRecipients { recipients, intent } => {
+                        valid_explicit_recipients(recipients) && valid_group_reply_intent(intent)
+                    }
                     GroupReplyAction::Admit { recipient, intent } => {
                         valid_recipient(recipient)
                             && recipient.role == RecipientRole::To

@@ -135,21 +135,24 @@ struct SourcePage<T> {
 
 impl<T: serde::de::DeserializeOwned> WorkspaceReplyEvents<T> {
     pub fn load(inbox: &dyn Inbox, request: &WorkspaceInboxOp) -> io::Result<Self> {
+        let result = Self::load_partial(inbox, request)?;
+        if result
+            .coverage
+            .values()
+            .any(|status| *status == Coverage::Legacy)
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "An authorized mailbox requires the previous reply events protocol",
+            ));
+        }
+        Ok(result)
+    }
+
+    /// Preserve modern pages for consumers that can read explicit legacy sources.
+    pub fn load_partial(inbox: &dyn Inbox, request: &WorkspaceInboxOp) -> io::Result<Self> {
         match workspace_response(inbox, request)? {
-            Response::Value(value) => {
-                let result: Self = serde_json::from_str(&value).map_err(io::Error::other)?;
-                if result
-                    .coverage
-                    .values()
-                    .any(|status| *status == Coverage::Legacy)
-                {
-                    return Err(io::Error::new(
-                        io::ErrorKind::Unsupported,
-                        "An authorized mailbox requires the previous reply events protocol",
-                    ));
-                }
-                Ok(result)
-            }
+            Response::Value(value) => serde_json::from_str(&value).map_err(io::Error::other),
             Response::Error(reason) => Err(io::Error::other(reason)),
             _ => Err(io::Error::other(
                 "Could not load workspace reply events from Butler",

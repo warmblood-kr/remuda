@@ -1174,3 +1174,102 @@ fn assert_exact_new_chat(
         .is_err());
     assert_eq!([sqlite_state(home), sqlite_state(origin)], after);
 }
+
+#[test]
+#[ignore = "requires three isolated Nodes and the real Butler mod"]
+fn explicit_group_reply_preserves_roles_and_confirms_without_resending() {
+    use remuda::workspace::inbox::{InboxSource, NativeInbox, Reply, Request};
+    use remuda_core::workspace::inbox::{GroupRecipient, GroupReplyTarget, InboxOp, RecipientRole};
+
+    let repo = PathBuf::from(std::env::var_os("REMUDA_BUTLER_MAIL_TEST_REPO").unwrap());
+    let origin = operator_node("explicit-origin");
+    let recipient = operator_node("explicit-new-member");
+    let observer = operator_node("explicit-observer");
+    let nodes = [&origin, &recipient, &observer];
+    admit_nodes(&nodes);
+    let listeners = nodes.map(Listener::start);
+    for source in nodes {
+        for (destination, listener) in nodes.into_iter().zip(&listeners) {
+            if source.name != destination.name {
+                point_client_at(source, destination, listener);
+            }
+        }
+        boot_paired_inline_butler(source, &repo, "sleep 120");
+    }
+    seed_group_reply(&origin, &observer);
+    lose_explicit_reply_acknowledgement(&origin);
+    let recipient_at = |node: &Node, role| GroupRecipient {
+        session: "butler".into(),
+        instance_id: eval_node(
+            node,
+            "return assert(remuda._butler_bus.agents.butler).instance_id",
+        ),
+        node: Some(node.fingerprint()),
+        role,
+    };
+    let source = InboxSource::local(origin.fingerprint());
+    let target = GroupReplyTarget {
+        source: origin.fingerprint(),
+        operator_id: INBOX_TEST_OWNER.into(),
+        thread_id: GUARDED_GROUP_ROOT.into(),
+        message_id: GUARDED_GROUP_ROOT.into(),
+    };
+    let mut scoped = Request::Group(InboxOp::ThreadSend {
+        message_id: target.message_id.clone(),
+        text: "Only these To and CC recipients".into(),
+        recipients: vec![
+            recipient_at(&recipient, RecipientRole::To),
+            recipient_at(&observer, RecipientRole::Cc),
+        ],
+    })
+    .scoped(source, None)
+    .and_then(|request| request.guard_explicit_reply(target))
+    .unwrap_or_else(|error| panic!("{}", error.message));
+    let socket = remuda::daemon::socket_path_in(&origin.runtime, &origin.name);
+    let initial = NativeInbox::new(&socket);
+    assert!(scoped
+        .submit_explicit_reply(&initial)
+        .unwrap()
+        .is_err_and(|failure| failure.uncertain));
+    let committed = sqlite_state(&origin);
+    let Some(Ok(Reply::Sent {
+        message_id,
+        queued: false,
+    })) = scoped.submit_explicit_reply(&NativeInbox::new(&socket))
+    else {
+        panic!("the exact delivery record must reconcile the lost response");
+    };
+    assert_eq!(sqlite_state(&origin), committed);
+    wait_for("both explicit recipients", Duration::from_secs(12), || {
+        group_butler_row(&recipient, &message_id).is_object()
+            && group_butler_row(&observer, &message_id).is_object()
+    });
+    assert_eq!(
+        group_butler_row(&origin, &message_id),
+        serde_json::Value::Bool(false)
+    );
+    assert_eq!(
+        eval_node(&origin, "return tostring(remuda._qa_explicit_submits)"),
+        "1"
+    );
+}
+
+fn lose_explicit_reply_acknowledgement(origin: &Node) {
+    eval_node(
+        origin,
+        r#"
+        local hook=remuda._butler_paired_inbox
+        remuda._qa_explicit_submits=0
+        remuda._butler_paired_inbox=function(request,...)
+          local result=hook(request,...)
+          if request.kind=='guarded_group_reply' and request.action.mode=='explicit_recipients'
+              and request.action.intent.mode=='submit' then
+            remuda._qa_explicit_submits=remuda._qa_explicit_submits+1
+            if result.explicit_group=='confirmed' then error('isolated lost reply response',0) end
+          end
+          return result
+        end
+        return 'ok'
+        "#,
+    );
+}
