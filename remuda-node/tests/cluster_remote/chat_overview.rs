@@ -1005,7 +1005,7 @@ fn shared_new_chat_uses_one_default_source_on_a_standalone_node() {
 #[ignore = "requires two isolated Nodes and the real Butler mod"]
 fn guarded_topic_and_new_chat_reconcile_only_the_exact_root() {
     use remuda::workspace::inbox::{InboxSource, NativeInbox, Reply, Request, TopicRoster};
-    use remuda_core::workspace::inbox::{GroupRecipient, InboxOp, RecipientRole};
+    use remuda_core::workspace::inbox::{GroupRecipient, InboxOp};
 
     let repo = PathBuf::from(std::env::var_os("REMUDA_BUTLER_MAIL_TEST_REPO").unwrap());
     let home = operator_node("compose-home");
