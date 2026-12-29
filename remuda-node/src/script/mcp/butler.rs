@@ -1,6 +1,7 @@
 //! Allowlisted MCP surface for an operator's private ChatGPT connection.
 
 use super::{handle_protocol, ok_reply, serve_bounded, tool_error, tool_text};
+mod event_stream;
 use crate::connection::local;
 use remuda_core::{
     protocol::{Request, Response},
@@ -31,6 +32,7 @@ struct ThreadQuery {
     workspace_id: String,
     thread_id: String,
     before_seq: Option<u64>,
+    after_seq: Option<u64>,
 }
 
 #[derive(Deserialize)]
@@ -48,14 +50,22 @@ pub fn serve(socket: &Path) -> io::Result<()> {
     serve_bounded(|line| connector.handle(line))
 }
 
+pub fn serve_events(socket: &Path) -> io::Result<()> {
+    let mut connector = Connector::new(socket);
+    connector.events = true;
+    event_stream::serve(connector)
+}
+
 pub struct Connector {
     socket: PathBuf,
+    events: bool,
 }
 
 impl Connector {
     pub fn new(socket: &Path) -> Self {
         Self {
             socket: socket.to_owned(),
+            events: false,
         }
     }
 
@@ -63,7 +73,7 @@ impl Connector {
         handle_protocol(
             line,
             "remuda-butler",
-            || Ok(tools()),
+            || Ok(tools(self.events)),
             |id, params| {
                 let args = params
                     .get("arguments")
@@ -94,6 +104,9 @@ impl Connector {
             }
             Some("butler_workspace_status") => Err("Butler status takes no arguments".into()),
             Some("butler_submit_task") => self.submit(decode(args)?),
+            Some("butler_task_thread") if !self.events && args.get("after_seq").is_some() => {
+                Err("invalid Butler task arguments".into())
+            }
             Some("butler_task_thread") => self.thread(decode(args)?),
             Some("butler_follow_up") => self.follow_up(decode(args)?),
             _ => Err("tool is outside the Butler tunnel profile".into()),
@@ -149,7 +162,7 @@ impl Connector {
                 node: None,
                 thread_id: Some(query.thread_id),
                 before_seq: query.before_seq,
-                after_seq: None,
+                after_seq: query.after_seq,
             },
             None,
         )
@@ -256,7 +269,7 @@ fn validate_submission(draft: &Submission) -> Result<(), String> {
     Ok(())
 }
 
-fn tools() -> Vec<Value> {
+fn tools(events: bool) -> Vec<Value> {
     let workspace_id = json!({"type":"string","description":"Copy from workspace status. Keep it with the task and reuse it on reconnect and retry."});
     let request_id =
         json!({"type":"string","description":"Generate once per request. Reuse it on retries."});
@@ -264,22 +277,46 @@ fn tools() -> Vec<Value> {
     let text =
         json!({"type":"string","description":"Task, context, or follow-up in the user's words."});
     let thread_id = json!({"type":"string","description":"The original message_id returned when the task was accepted."});
+    let mut thread_query = json!({"workspace_id": workspace_id, "thread_id": thread_id,
+        "before_seq":{"type":"integer","minimum":1}});
+    if events {
+        thread_query["after_seq"] = json!({"type":"integer","minimum":0});
+    }
     vec![
-        descriptor("butler_workspace_status",
+        descriptor(
+            "butler_workspace_status",
             "Get Butler and inbox availability on this node. Keep the workspace_id and use the current butler_instance for new tasks.",
-            json!({}), &[], true),
-        descriptor("butler_submit_task",
+            json!({}),
+            &[],
+            true,
+        ),
+        descriptor(
+            "butler_submit_task",
             "Hand a request to the local Butler inbox. Accepted means stored, not started. Reuse every argument when retrying.",
             json!({"workspace_id": workspace_id, "request_id": request_id, "butler_instance": instance, "text": text}),
-            &["workspace_id", "request_id", "butler_instance", "text"], false),
-        descriptor("butler_task_thread",
+            &["workspace_id", "request_id", "butler_instance", "text"],
+            false,
+        ),
+        descriptor(
+            "butler_task_thread",
             "Read a ChatGPT Butler task and Butler's direct operator reports. Accepted is an inbox receipt. Use previous_before_seq for an older page.",
-            json!({"workspace_id": workspace_id, "thread_id": thread_id, "before_seq":{"type":"integer","minimum":1}}),
-            &["workspace_id", "thread_id"], true),
-        descriptor("butler_follow_up",
+            thread_query,
+            &["workspace_id", "thread_id"],
+            true,
+        ),
+        descriptor(
+            "butler_follow_up",
             "Add a message to a ChatGPT Butler task thread. Reuse every argument when retrying.",
             json!({"workspace_id": workspace_id, "thread_id": thread_id, "request_id": request_id, "butler_instance": instance, "text": text}),
-            &["workspace_id", "thread_id", "request_id", "butler_instance", "text"], false),
+            &[
+                "workspace_id",
+                "thread_id",
+                "request_id",
+                "butler_instance",
+                "text",
+            ],
+            false,
+        ),
     ]
 }
 
@@ -308,6 +345,13 @@ mod tests {
             .handle(r#"{"id":1,"method":"tools/list"}"#)
             .unwrap();
         assert!(list.contains("butler_workspace_status"));
+        assert!(!list.contains("after_seq"));
+        for after_seq in [json!(0), Value::Null] {
+            let read = json!({"id":2,"method":"tools/call","params":{"name":"butler_task_thread",
+                "arguments":{"workspace_id":"unused","thread_id":"unused","after_seq":after_seq}}});
+            let reply = connector.handle(&read.to_string()).unwrap();
+            assert!(reply.contains("invalid Butler task arguments"), "{reply}");
+        }
         for name in [
             "capture",
             "send",
