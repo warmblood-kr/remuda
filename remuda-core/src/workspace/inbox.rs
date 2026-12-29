@@ -56,6 +56,12 @@ pub enum InboxOp {
         #[serde(skip_serializing_if = "Option::is_none")]
         after_seq: Option<u64>,
     },
+    /// Read a specifically granted result through the local Butler tunnel only.
+    ButlerTaskResult {
+        thread_id: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        event_id: Option<String>,
+    },
     Send {
         session: String,
         instance_id: String,
@@ -262,6 +268,7 @@ impl InboxOp {
             | Self::List { .. }
             | Self::Archive { .. }
             | Self::History { .. }
+            | Self::ButlerTaskResult { .. }
             | Self::Open { .. }
             | Self::ReplyEvents { .. }
             | Self::ThreadRoster { .. } => false,
@@ -284,6 +291,7 @@ impl std::fmt::Debug for InboxOp {
             Self::List { .. } => "InboxOp::List",
             Self::Archive { .. } => "InboxOp::Archive",
             Self::History { .. } => "InboxOp::History",
+            Self::ButlerTaskResult { .. } => "InboxOp::ButlerTaskResult",
             Self::Send { .. } => "InboxOp::Send",
             Self::Open { .. } => "InboxOp::Open",
             Self::ReplyEvents { .. } => "InboxOp::ReplyEvents",

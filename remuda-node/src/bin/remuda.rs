@@ -529,8 +529,8 @@ fn dispatch_cli_command(
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => fail(format!("butler MCP: {error}")),
         },
-        "mcp" if rest == ["--butler", "--events"] => {
-            match remuda::mcp::butler::serve_events(path) {
+        "mcp" if matches!(rest, ["--butler", "--events" | "--result-events"]) => {
+            match remuda::mcp::butler::serve_events(path, rest[1] == "--result-events") {
                 Ok(()) => ExitCode::SUCCESS,
                 Err(error) => fail(format!("butler MCP events: {error}")),
             }

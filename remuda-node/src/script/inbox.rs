@@ -70,8 +70,20 @@ fn valid_group_recipients(recipients: &[GroupRecipient]) -> bool {
             .any(|recipient| recipient.role == RecipientRole::To)
 }
 
-fn valid_scoped_reply(operation: &InboxOp) -> bool {
+fn valid_scoped_operation(operation: &InboxOp) -> bool {
     match operation {
+        InboxOp::ScopedForward { target, action } => {
+            valid_identity(&target.source)
+                && valid_identity(&target.message_id)
+                && match action {
+                    ForwardAction::Prepare => true,
+                    ForwardAction::Submit { intent } | ForwardAction::Confirm { intent } => {
+                        valid_identity(&intent.operator_id)
+                            && valid_group_recipients(&intent.recipients)
+                            && intent.text.as_deref().is_none_or(valid_body)
+                    }
+                }
+        }
         InboxOp::DirectReply { target, action } => {
             valid_identity(&target.source)
                 && valid_identity(&target.operator_id)
@@ -106,21 +118,9 @@ fn valid_scoped_reply(operation: &InboxOp) -> bool {
 pub(super) fn validate(operation: &InboxOp) -> Result<(), String> {
     let valid = match operation {
         InboxOp::ScheduledMail { operation } => return operation.validate(),
-        InboxOp::ScopedForward { target, action } => {
-            valid_identity(&target.source)
-                && valid_identity(&target.message_id)
-                && match action {
-                    ForwardAction::Prepare => true,
-                    ForwardAction::Submit { intent } | ForwardAction::Confirm { intent } => {
-                        valid_identity(&intent.operator_id)
-                            && valid_group_recipients(&intent.recipients)
-                            && intent.text.as_deref().is_none_or(valid_body)
-                    }
-                }
-        }
-        InboxOp::DirectReply { .. } | InboxOp::GuardedGroupReply { .. } => {
-            valid_scoped_reply(operation)
-        }
+        InboxOp::ScopedForward { .. }
+        | InboxOp::DirectReply { .. }
+        | InboxOp::GuardedGroupReply { .. } => valid_scoped_operation(operation),
         InboxOp::SessionInbox {
             session,
             instance_id,
@@ -166,6 +166,10 @@ pub(super) fn validate(operation: &InboxOp) -> Result<(), String> {
                 && watched.len() <= 128
                 && watched.iter().all(|id| valid_identity(id))
         }
+        InboxOp::ButlerTaskResult {
+            thread_id,
+            event_id,
+        } => valid_identity(thread_id) && event_id.as_deref().is_none_or(valid_identity),
         InboxOp::Send {
             session,
             instance_id,

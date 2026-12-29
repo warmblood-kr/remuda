@@ -939,6 +939,9 @@ impl Image {
         if !matches!(caller.kind, CallerKind::Outside) {
             return Err("workspace inbox requires the local operator".into());
         }
+        if matches!(operation, InboxOp::ButlerTaskResult { .. }) {
+            return Err("task results require the local Butler tunnel".into());
+        }
         self.operator_inbox(operation, caller, None)
     }
 
@@ -962,7 +965,10 @@ impl Image {
         mailbox: String,
         request_id: Option<&str>,
     ) -> Result<String, String> {
-        if matches!(operation, InboxOp::SessionInbox { .. }) {
+        if matches!(
+            operation,
+            InboxOp::SessionInbox { .. } | InboxOp::ButlerTaskResult { .. }
+        ) {
             return Err("operator inbox access denied".into());
         }
         script::inbox::validate_paired_id(&operation, request_id)?;
@@ -1005,6 +1011,7 @@ impl Image {
             operation,
             InboxOp::Archive { .. }
                 | InboxOp::History { .. }
+                | InboxOp::ButlerTaskResult { .. }
                 | InboxOp::Send { .. }
                 | InboxOp::Reply { .. }
         ) {
