@@ -3,7 +3,8 @@
 use mlua::{Function, Lua, Table, Value};
 use remuda_core::workspace::{
     inbox::{
-        DirectReplyAction, ForwardAction, GroupRecipient, GroupReplyAction, InboxOp, RecipientRole,
+        DirectReplyAction, ForwardAction, GroupRecipient, GroupReplyAction, GroupReplySubsetIntent,
+        InboxOp, RecipientRole,
     },
     schedule::ScheduleOp,
 };
@@ -104,6 +105,22 @@ fn valid_scoped_operation(operation: &InboxOp) -> bool {
                 && valid_identity(&target.thread_id)
                 && valid_identity(&target.message_id)
                 && match action {
+                    GroupReplyAction::SelectedSubset { recipients, intent } => {
+                        recipients.len() >= 2
+                            && valid_explicit_recipients(recipients)
+                            && recipients
+                                .iter()
+                                .all(|recipient| recipient.role == RecipientRole::To)
+                            && match intent {
+                                GroupReplySubsetIntent::Prepare => true,
+                                GroupReplySubsetIntent::Submit { text, audience }
+                                | GroupReplySubsetIntent::Confirm { text, audience } => {
+                                    valid_body(text)
+                                        && !audience.is_empty()
+                                        && audience.len() <= BODY_LIMIT
+                                }
+                            }
+                    }
                     GroupReplyAction::Prepare => true,
                     GroupReplyAction::PrepareSelected { recipient } => {
                         valid_recipient(recipient) && recipient.role == RecipientRole::To
