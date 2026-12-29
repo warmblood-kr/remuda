@@ -1055,26 +1055,7 @@ fn guarded_topic_and_new_chat_reconcile_only_the_exact_root() {
     assert_eq!(initial.active.len(), 1);
     let stale = topic(initial.clone());
     assert_eq!([sqlite_state(&home), sqlite_state(&origin)], before);
-    eval_node(
-        &origin,
-        r#"
-      local cfg=remuda._butler_managed_threads_config
-      local ack=remuda._qa_group_ack
-      assert(cfg.simple.store.finish_peer_group(cfg.simple.db,remuda._qa_group_invitation,
-        ack.node,remuda.json.encode(ack)))
-      local handler=remuda._butler_paired_inbox
-      remuda._qa_compose_writes=0
-      remuda._butler_paired_inbox=function(request,...)
-        local result=handler(request,...)
-        if request.kind=='scoped_compose' and request.action.mode=='submit' and result.compose=='committed' then
-          remuda._qa_compose_writes=remuda._qa_compose_writes+1
-          error('simulated lost compose response',0)
-        end
-        return result
-      end
-      return 'active'
-    "#,
-    );
+    activate_topic_member_and_lose_response(&origin);
     let after_accept = read_roster();
     assert_eq!(initial.revision, after_accept.revision);
     assert_eq!(after_accept.active.len(), 2);
@@ -1115,6 +1096,29 @@ fn guarded_topic_and_new_chat_reconcile_only_the_exact_root() {
     );
 
     assert_exact_new_chat(&home, &origin, &inbox, source);
+}
+
+fn activate_topic_member_and_lose_response(origin: &Node) {
+    eval_node(
+        origin,
+        r#"
+      local cfg=remuda._butler_managed_threads_config
+      local ack=remuda._qa_group_ack
+      assert(cfg.simple.store.finish_peer_group(cfg.simple.db,remuda._qa_group_invitation,
+        ack.node,remuda.json.encode(ack)))
+      local handler=remuda._butler_paired_inbox
+      remuda._qa_compose_writes=0
+      remuda._butler_paired_inbox=function(request,...)
+        local result=handler(request,...)
+        if request.kind=='scoped_compose' and request.action.mode=='submit' and result.compose=='committed' then
+          remuda._qa_compose_writes=remuda._qa_compose_writes+1
+          error('simulated lost compose response',0)
+        end
+        return result
+      end
+      return 'active'
+    "#,
+    );
 }
 
 fn assert_exact_new_chat(
