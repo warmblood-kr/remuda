@@ -1,5 +1,6 @@
 mod conversation;
 mod drive;
+mod intent;
 
 use super::profile::Profile;
 use crate::cluster::{
@@ -135,20 +136,36 @@ impl Workspace<'_> {
         let target = args.target.select(self.profile)?;
         queries::validate_send_text(&args.text)?;
         validate_request_id(&args.request_id)?;
+        let receipt = |duplicate: bool| {
+            json!({
+                "applied":true,"duplicate":duplicate,"request_id":args.request_id,"submission":"unconfirmed"
+            })
+        };
+        let db = match intent::reserve(&target, &args.request_id, &args.text)? {
+            intent::Claim::Duplicate => return Ok(receipt(true)),
+            intent::Claim::New(db) => db,
+        };
         // The remote variant also enforces the session's policy on the local node.
         let request = Request::RemoteInputLine {
             name: target.name,
             instance_id: target.instance,
-            client_id: args.request_id,
+            client_id: args.request_id.clone(),
             seq: 1,
             bytes: args.text.into_bytes(),
         };
-        let result = self
-            .request(target.peer.as_deref(), &request)
-            .map_err(|_| "input delivery unconfirmed; inspect the session before retrying")?;
-        match result {
-            Response::Ack { duplicate } => Ok(json!({"applied": true, "duplicate": duplicate})),
-            other => Err(problem(other)),
+        // A daemon ACK covers the input batch, even when Return had no observable
+        // effect. Only the harness can confirm acceptance of the task.
+        match self.request(target.peer.as_deref(), &request) {
+            Ok(Response::Ack { duplicate }) => {
+                db.execute("UPDATE intents SET ack=1 WHERE id=?1", [&args.request_id])
+                    .map_err(|_| "Input ACK could not be saved. Do not resend.")?;
+                Ok(receipt(duplicate))
+            }
+            Err(_) | Ok(Response::Uncertain | Response::WriteTimeout) => Err(format!(
+                "Input delivery unconfirmed for {}. Inspect the session, task receipt and pending approvals. Do not resend automatically.",
+                args.request_id
+            )),
+            Ok(other) => Err(problem(other)),
         }
     }
 
