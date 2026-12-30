@@ -227,7 +227,9 @@ impl LocalGui {
         };
         let focus = if let Some(state) = self.conversation.states.get_mut(&owner) {
             if discard
-                && (state.unconfirmed || state.attachment_pending || self.conversation.mail_pending)
+                && (state.unconfirmed
+                    || state.upload == super::attachments::Upload::Pending
+                    || self.conversation.mail_pending)
             {
                 return true;
             }

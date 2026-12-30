@@ -32,7 +32,7 @@ pub fn store(name: &str, bytes: &[u8]) -> Result<String, String> {
     .map_err(|error| error.to_string())?;
     let notified = replication::push_entries(std::slice::from_ref(&entry));
     if minimum_copies > 1 && !confirm_shared_copy(&entry, &uri, &notified) {
-        return Err("No other Drive node confirmed a copy. Try attaching again when another node can read from this device.".into());
+        return Err("No other Drive node confirmed a copy. Saved locally, no link attached. Retry when another node can read from this device.".into());
     }
     Ok(uri)
 }
@@ -49,13 +49,32 @@ fn confirm_shared_copy(entry: &VfsEntry, uri: &str, notified: &[replication::Pus
     let placement = replication::placement_for(entry);
     let mut peers: Vec<_> = notified.iter().filter(|peer| peer.reached).collect();
     peers.sort_by_key(|peer| !placement.contains(&peer.peer_fp));
-    peers.into_iter().any(|peer| {
+    let count = peers.len();
+    peers.into_iter().enumerate().any(|(i, peer)| {
+        let now = Instant::now();
+        let Some(until) = peer_deadline(now, deadline, count - i) else {
+            return false;
+        };
         matches!(
-            replication::request_peer_until(&peer.peer_fp, &request, Some(deadline))
+            replication::request_peer_until(&peer.peer_fp, &request, Some(until))
                 .ok()
                 .and_then(|response| decode_reply(response).ok()),
             Some(Reply::Chunk(chunk)) if chunk.revision == entry.sha256 && chunk.size == entry.size
         )
+    })
+}
+
+// A stalled first peer must not consume the entire confirmation budget.
+// Keep at least half the remaining time for each attempted cold read.
+fn peer_deadline(now: Instant, deadline: Instant, remaining: usize) -> Option<Instant> {
+    let budget = deadline.checked_duration_since(now)?;
+    if budget.is_zero() {
+        return None;
+    }
+    Some(if remaining > 1 {
+        now + budget / 2
+    } else {
+        deadline
     })
 }
 
@@ -92,6 +111,17 @@ fn content_path(name: &str, bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn confirmation_reserves_time_for_another_peer() {
+        let start = Instant::now();
+        let end = start + SHARE_TIMEOUT;
+        let first = peer_deadline(start, end, 2).unwrap();
+        assert!(start < first && first < end);
+        assert_eq!(peer_deadline(first, end, 1), Some(end));
+        assert_eq!(peer_deadline(end, end, 1), None);
+        assert_eq!(peer_deadline(start, end, 1), Some(end));
+    }
 
     #[test]
     fn an_attachment_uri_cannot_be_rebound_to_other_bytes() {

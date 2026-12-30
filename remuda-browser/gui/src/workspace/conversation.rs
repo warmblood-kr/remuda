@@ -242,7 +242,7 @@ struct Conversation {
     pending_write: Option<ScopedRequest>,
     preparing_send: Option<PreparingSend>,
     attachments: Vec<attachments::Attachment>,
-    attachment_pending: bool,
+    upload: attachments::Upload,
 }
 
 impl Conversation {
@@ -288,7 +288,7 @@ impl Conversation {
             pending: self.pending_write.is_some() || self.preparing_send.is_some(),
             group: self.group.is_some(),
             attachments: !self.attachments.is_empty(),
-            attachment_pending: self.attachment_pending,
+            attachment_pending: self.upload.blocks_send(),
         }
     }
 }
@@ -876,7 +876,7 @@ impl WorkspaceConversation {
                                 && conversation.preparing_send.is_none()
                                 && conversation.group.is_none()
                                 && conversation.attachments.is_empty()
-                                && !conversation.attachment_pending
+                                && !conversation.upload.blocks_send()
                                 && conversation.reply_to.is_none()
                                 && conversation.editor.read(cx).value().is_empty();
                             if conversation
@@ -1031,7 +1031,7 @@ impl Conversation {
             pending_write: None,
             preparing_send: None,
             attachments: Vec::new(),
-            attachment_pending: false,
+            upload: attachments::Upload::Idle,
         }
     }
 
@@ -2621,7 +2621,7 @@ impl LocalGui {
             attachments::message_text(state.editor.read(cx).value().as_ref(), &state.attachments);
         if state.unconfirmed
             || state.preparing_send.is_some()
-            || state.attachment_pending
+            || state.upload.blocks_send()
             || (new_topic && state.group.is_none())
             || (state.timeline.thread_id.is_some()
                 && state.timeline.page.is_none()
@@ -3130,7 +3130,7 @@ impl LocalGui {
                 !may_send
                     || disabled
                     || state.unconfirmed
-                    || state.attachment_pending
+                    || state.upload.blocks_send()
                     || group.is_some_and(|group| !group.ready(cx)),
             )
             .on_click(cx.listener(|this, _, window, cx| this.send_conversation(window, cx)));
@@ -3170,6 +3170,22 @@ impl LocalGui {
                         .child(label),
                 )
             })
+            .when(state.upload == attachments::Upload::Failed, |composer| {
+                composer.child(
+                    action_button(
+                        "conversation-dismiss-failed-attachment",
+                        "Attachment failed · Remove from draft",
+                        false,
+                    )
+                    .on_click(cx.listener(|gui, _, _, cx| {
+                        if let Some(state) = gui.conversation_state_mut() {
+                            state.upload = attachments::Upload::Idle;
+                            state.notice = None;
+                            cx.notify();
+                        }
+                    })),
+                )
+            })
             .when(!state.attachments.is_empty(), |composer| {
                 composer.child(self.conversation_attachments(state, cx))
             })
@@ -3182,7 +3198,7 @@ impl LocalGui {
                     .min_w_0()
                     .when(self.conversation.can_attach_files(), |row| {
                         row.child(self.conversation_attachment_button(
-                            disabled || state.attachment_pending || state.unconfirmed,
+                            disabled || state.upload.blocks_send() || state.unconfirmed,
                             cx,
                         ))
                     })

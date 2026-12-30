@@ -1,3 +1,4 @@
+mod sorting;
 mod task_space;
 use crate::theme::theme;
 use crate::workspace::session::Selection;
@@ -27,6 +28,7 @@ use remuda_client_core::terminal_links::{DriveLink, Target};
 use remuda_core::session::agent::AgentProcess;
 #[cfg(any(test, not(target_os = "android")))]
 use remuda_core::session::agent::Size;
+use sorting::Sort;
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 use std::{
@@ -366,6 +368,7 @@ struct Drive {
     directory: DriveWorker,
     opens: [DriveWorker; CONCURRENT_DOCUMENT_OPENS],
     results: mpsc::Receiver<DriveReply>,
+    sort: Sort,
     listings: HashMap<Option<String>, DriveListing>,
     expanded: HashSet<String>,
     selected: Option<String>,
@@ -408,6 +411,7 @@ impl Drive {
             directory: DriveWorker::new(directory),
             opens: opens.map(DriveWorker::new),
             results,
+            sort: Sort::default(),
             listings: HashMap::new(),
             expanded: HashSet::new(),
             selected: None,
@@ -644,7 +648,10 @@ impl Drive {
                 return;
             }
             if let Some(listing) = drive.listings.get(&directory) {
-                for entry in &listing.entries {
+                // Keep wire order and continuation cursors unchanged.
+                let mut entries: Vec<_> = listing.entries.iter().collect();
+                drive.sort.order(&mut entries);
+                for entry in entries {
                     rows.push((directory.clone(), depth, entry.clone()));
                     if entry.is_directory && drive.expanded.contains(&entry.uri) {
                         append(drive, Some(entry.uri.clone()), depth + 1, rows);
@@ -1972,6 +1979,7 @@ impl Browser {
                 ))
             })
             .collect::<Vec<_>>();
+        let partial = !pages.is_empty();
         let entries = div()
             .id("drive-entries")
             .track_scroll(&self.drive_scroll)
@@ -2017,17 +2025,15 @@ impl Browser {
                         div()
                             .flex_1()
                             .min_w_0()
-                            .truncate()
-                            .child(entry.name.clone()),
+                            .flex()
+                            .flex_col()
+                            .child(div().truncate().child(entry.name.clone()))
+                            .when_some(sorting::metadata(entry), |row, label| {
+                                row.child(
+                                    div().truncate().text_color(rgb(theme().muted)).child(label),
+                                )
+                            }),
                     )
-                    .when_some(entry.size.filter(|_| !directory), |d, size| {
-                        d.child(
-                            div()
-                                .flex_none()
-                                .text_color(rgb(theme().muted))
-                                .child(drive_file_size(size)),
-                        )
-                    })
                     .tooltip(move |_, cx| {
                         cx.new(|_| crate::widgets::FullName(full_name.clone()))
                             .into()
@@ -2122,6 +2128,40 @@ impl Browser {
                         self.access.client.is_none() && self.access.embedded(),
                         |toolbar| toolbar.child(upload),
                     ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .flex_wrap()
+                    .px_2()
+                    .text_xs()
+                    .children(Sort::OPTIONS.into_iter().map(|(key, label)| {
+                        let active = drive.sort.key == key;
+                        let title = if active {
+                            format!("{label} {}", if drive.sort.descending { "↓" } else { "↑" })
+                        } else {
+                            label.to_owned()
+                        };
+                        button(
+                            gpui::SharedString::from(format!("drive-sort-{label}")),
+                            title,
+                            active,
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if let Some(drive) = &mut this.drive {
+                                drive.sort.select(key);
+                                cx.notify();
+                            }
+                        }))
+                    }))
+                    .when(partial, |bar| {
+                        bar.child(
+                            div()
+                                .text_color(rgb(theme().muted))
+                                .child("Loaded items only"),
+                        )
+                    }),
             )
             .child(crate::widgets::scroll_area(
                 &self.drive_scroll,
@@ -3934,6 +3974,7 @@ mod tests {
             uri: uri.into(),
             is_directory,
             size: None,
+            mtime: None,
         };
         let plan = vec![
             RefreshDirectory {
@@ -4496,6 +4537,7 @@ mod tests {
                         uri: folder.into(),
                         is_directory: true,
                         size: None,
+                        mtime: None,
                     }],
                     complete: true,
                     next: None,
@@ -4789,6 +4831,7 @@ mod tests {
                         uri: folder.clone(),
                         is_directory: true,
                         size: None,
+                        mtime: None,
                     }],
                     complete: true,
                     next: None,
@@ -4835,6 +4878,7 @@ mod tests {
                             uri: format!("{folder}/plan.md"),
                             is_directory: false,
                             size: Some(12),
+                            mtime: None,
                         }],
                         complete: true,
                         next: None,

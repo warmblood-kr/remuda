@@ -378,6 +378,9 @@ fn pasted_conversation_image_is_attached_and_sent_with_its_draft(cx: &mut TestAp
             true
         }
         fn store_attachment(&self, name: &str, bytes: &[u8]) -> Result<String, String> {
+            if name == "offline.txt" {
+                return Err("No other Drive node confirmed a copy.".into());
+            }
             if name == "clipboard-image.png" {
                 assert_eq!(bytes, b"\x89PNG\r\n\x1a\nfixture");
                 Ok("remuda:///conversation-attachments/hash/clipboard-image.png".into())
@@ -438,6 +441,23 @@ fn pasted_conversation_image_is_attached_and_sent_with_its_draft(cx: &mut TestAp
     #[cfg(any(windows, target_os = "macos"))]
     let selected_file = {
         let directory = tempfile::tempdir().unwrap();
+        let failed = directory.path().join("offline.txt");
+        std::fs::write(&failed, b"fixture").unwrap();
+        click(cx, "conversation-attach");
+        cx.simulate_path_prompt_response(|_| Some(vec![failed]));
+        wait_for(&view, cx, |gui| {
+            state(gui).upload == super::attachments::Upload::Failed
+        });
+        view.update_in(cx, |gui, window, cx| gui.send_conversation(window, cx));
+        assert!(!requests
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|r| matches!(r, InboxOp::Send { .. })));
+        click(cx, "conversation-dismiss-failed-attachment");
+        wait_for(&view, cx, |gui| {
+            state(gui).upload == super::attachments::Upload::Idle
+        });
         let path = directory.path().join("notes.txt");
         std::fs::write(&path, b"file contents").unwrap();
         click(cx, "conversation-attach");
@@ -462,7 +482,7 @@ fn pasted_conversation_image_is_attached_and_sent_with_its_draft(cx: &mut TestAp
     assert!(requests.lock().unwrap().iter().any(|request| matches!(
         request,
         InboxOp::Send { text, .. }
-            if text == &format!("Here is the screenshot\n\n![clipboard-image.png](<remuda:///conversation-attachments/hash/clipboard-image.png>){selected_file}")
+            if text == &format!("![clipboard-image.png](<remuda:///conversation-attachments/hash/clipboard-image.png>){selected_file}\n\nHere is the screenshot")
     )));
 }
 

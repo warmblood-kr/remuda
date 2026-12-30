@@ -1699,22 +1699,13 @@ fn fetch(
     uri: &VfsUri,
     local_only: bool,
 ) -> Result<(VfsEntry, Vec<u8>), VfsError> {
-    let index = store.load_index()?;
-    let entry = index
-        .live(&uri.path)
-        .cloned()
-        .ok_or_else(|| VfsError::new(VfsErrorKind::NotFound, format!("no file at {}", uri.path)))?;
-    match store.read_blob(&entry.sha256) {
-        Ok(bytes) => Ok((entry, bytes)),
-        Err(error)
-            if !local_only
-                && matches!(error.kind, VfsErrorKind::NotLocal | VfsErrorKind::Corrupt) =>
-        {
-            let bytes = replication::fetch_blob(store, &entry)?;
-            Ok((entry, bytes))
-        }
-        Err(error) => Err(error),
-    }
+    use super::provider::{Builtin, ReadProvider};
+    let provider = if local_only {
+        Builtin::local(store)
+    } else {
+        Builtin::cluster(store)
+    };
+    provider.read(&uri.path)
 }
 
 /// The caller's `--max-bytes`, absent meaning no limit. Pure, so the parse

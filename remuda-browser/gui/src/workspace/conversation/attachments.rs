@@ -7,6 +7,19 @@ use std::{future::Future, io::Read, path::PathBuf};
 
 const MAX_ATTACHMENTS: usize = 16;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Upload {
+    Idle,
+    Pending,
+    Failed,
+}
+
+impl Upload {
+    pub(super) fn blocks_send(self) -> bool {
+        self != Self::Idle
+    }
+}
+
 pub(super) struct Attachment {
     name: String,
     uri: String,
@@ -55,7 +68,10 @@ impl Input {
 }
 
 pub(super) fn message_text(text: &str, attachments: &[Attachment]) -> String {
-    let mut text = text.to_owned();
+    // Butler terminal notifications may include only a prefix of the message.
+    // Keep the Drive references ahead of even a very long draft.
+    let body = text;
+    let mut text = String::new();
     for item in attachments {
         if !text.is_empty() {
             text.push_str("\n\n");
@@ -73,6 +89,12 @@ pub(super) fn message_text(text: &str, attachments: &[Attachment]) -> String {
         text.push_str("](<");
         text.push_str(&item.uri);
         text.push_str(">)");
+    }
+    if !body.is_empty() {
+        if !text.is_empty() {
+            text.push_str("\n\n");
+        }
+        text.push_str(body);
     }
     text
 }
@@ -139,19 +161,20 @@ impl LocalGui {
             return;
         };
         let Some(inbox) = inbox.filter(|inbox| inbox.supports_attachments()) else {
+            state.upload = Upload::Failed;
             state.notice = Some(Notice::Status(
                 "This connection cannot upload Drive attachments.".into(),
             ));
             cx.notify();
             return;
         };
-        if state.attachment_pending
+        if state.upload.blocks_send()
             || state.unconfirmed
             || state.attachments.len() == MAX_ATTACHMENTS
         {
             return;
         }
-        state.attachment_pending = true;
+        state.upload = Upload::Pending;
         state.notice = Some(Notice::Status("Attaching to Drive…".into()));
         cx.notify();
         let executor = cx.background_executor().clone();
@@ -170,7 +193,7 @@ impl LocalGui {
             };
             let _ = view.update_in(cx, |gui, _, cx| {
                 if let Some(state) = gui.conversation.states.get_mut(&owner) {
-                    state.attachment_pending = false;
+                    state.upload = Upload::Idle;
                     state.notice = match result {
                         Ok(Some(attachment)) => {
                             if !state
@@ -184,11 +207,12 @@ impl LocalGui {
                         }
                         Ok(None) => None,
                         Err(error) => {
+                            state.upload = Upload::Failed;
                             let guide = remuda::workspace::presentation_policy::Navigation::AttachmentFailed {
                                 has_others: !state.attachments.is_empty(),
                             }.choose();
                             Some(Notice::Status(if guide {
-                                format!("{error} · Choose another file or continue without this attachment.")
+                                format!("{error} · Remove the failed attachment to retry or send without it.")
                             } else {
                                 error
                             }))
@@ -281,6 +305,12 @@ mod tests {
             message_text("", &[file]),
             r"[notes \[draft\].txt](<remuda:///conversation-attachments/hash/notes.txt>)"
         );
-        assert_eq!(message_text("details", &[image]), "details\n\n![screenshot.png](<remuda:///conversation-attachments/hash/screenshot.png>)");
+        let long = "x".repeat(4096);
+        let sent = message_text(&long, std::slice::from_ref(&image));
+        assert!(sent[..128].contains(&image.uri));
+        assert!(sent.ends_with(&long));
+        assert_eq!(sent.matches(&image.uri).count(), 1);
+        assert_eq!(message_text(&long, &[]), long);
+        assert_eq!(message_text("details", &[image]), "![screenshot.png](<remuda:///conversation-attachments/hash/screenshot.png>)\n\ndetails");
     }
 }
