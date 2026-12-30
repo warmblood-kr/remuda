@@ -8,15 +8,29 @@ use remuda_core::{protocol::Response, workspace::inbox::InboxOp};
 use serde::{Deserialize, Serialize};
 use std::io;
 
+mod compose;
+mod explicit_reply;
+mod forward;
+mod removal;
 mod topics;
 mod workspace;
+pub use removal::{GroupRemoval, RemovalOutcome};
 pub use topics::{can_reply_all, group_reply_parent, topics, Topic};
 pub use workspace::{Coverage, WorkspaceHistory, WorkspaceReplyEvents};
 
 pub use remuda_core::workspace::catalog::Selection;
 pub use remuda_core::workspace::inbox::{
-    GroupRecipient, InboxRoutes, RecipientRole, ThreadMember, ThreadRoster,
+    GroupRecipient, InboxRoutes, RecipientRole, ThreadMember, ThreadRoster, TopicRoster,
 };
+
+/// A local receipt is for the draft only. Retry checks the original revision
+/// and must succeed before the URI can enter an outgoing message.
+pub enum AttachmentPublication {
+    Ready(String),
+    Local { uri: String, retry: RetryShare },
+}
+
+pub type RetryShare = Box<dyn Fn() -> Result<(), String> + Send + Sync>;
 
 pub trait Inbox: Send + Sync {
     fn supports(&self, selection: &Selection) -> bool;
@@ -46,6 +60,15 @@ pub trait Inbox: Send + Sync {
 
     fn store_attachment(&self, _name: &str, _bytes: &[u8]) -> Result<String, String> {
         Err("This connection cannot upload Drive attachments.".into())
+    }
+
+    fn prepare_attachment(
+        &self,
+        name: &str,
+        bytes: &[u8],
+    ) -> Result<AttachmentPublication, String> {
+        self.store_attachment(name, bytes)
+            .map(AttachmentPublication::Ready)
     }
 
     /// Provisioned destinations. A successful scoped read establishes whether
@@ -320,6 +343,31 @@ impl Sender {
 }
 
 impl Message {
+    pub fn group_target_at(
+        &self,
+        source: &InboxSource,
+        thread_id: &str,
+    ) -> Option<remuda_core::workspace::inbox::GroupReplyTarget> {
+        if self.storage_node()? != source.destination()
+            || self.thread_id != thread_id
+            || self.receipt_of.is_some()
+        {
+            return None;
+        }
+        let operator = std::iter::once(&self.from)
+            .chain(self.recipients.iter().map(|recipient| &recipient.address))
+            .find(|address| {
+                address.kind.as_deref() == Some("operator")
+                    && address.host.as_deref() == Some("local")
+            })?;
+        Some(remuda_core::workspace::inbox::GroupReplyTarget {
+            source: source.destination().to_owned(),
+            operator_id: operator.id.clone()?,
+            thread_id: thread_id.to_owned(),
+            message_id: self.message_id.clone(),
+        })
+    }
+
     pub fn same_thread(&self, other: &Self) -> bool {
         self.storage_node() == other.storage_node() && self.thread_id == other.thread_id
     }
@@ -350,6 +398,7 @@ pub enum Reply {
     Opened(Box<Message>),
     Sent { message_id: String, queued: bool },
     ThreadRoster(ThreadRoster),
+    ParticipantRemoved,
 }
 
 /// A single authorized Inbox endpoint and its view of the selected counterpart.
@@ -514,10 +563,17 @@ pub struct ScopedRequest {
     source: InboxSource,
     operation: InboxOp,
     request_id: Option<String>,
+    forward: Option<forward::ForwardSubmission>,
+    compose: Option<compose::PreparedCompose>,
+    removal: Option<removal::ScopedRemoval>,
+    explicit_reply: Option<explicit_reply::ExplicitReply>,
 }
 
 impl ScopedRequest {
     pub fn execute(&self, inbox: &dyn Inbox) -> Result<Reply, Failure> {
+        if self.uses_forward_confirmation() {
+            return self.confirm_forward(inbox);
+        }
         if let (InboxOp::ReplyAll { message_id, text }, Some(request_id)) =
             (&self.operation, &self.request_id)
         {
@@ -798,6 +854,10 @@ impl Request {
             source,
             operation,
             request_id,
+            forward: None,
+            compose: None,
+            removal: None,
+            explicit_reply: None,
         })
     }
 
@@ -820,6 +880,10 @@ impl Request {
             source,
             operation,
             request_id: Some(request_id),
+            forward: None,
+            compose: None,
+            removal: None,
+            explicit_reply: None,
         })
     }
 
@@ -899,7 +963,7 @@ impl Request {
                 }
             }
             Reply::Opened(message) => message.source = Some(source.clone()),
-            Reply::Sent { .. } | Reply::ThreadRoster(_) => {}
+            Reply::Sent { .. } | Reply::ThreadRoster(_) | Reply::ParticipantRemoved => {}
         }
         Ok(reply)
     }

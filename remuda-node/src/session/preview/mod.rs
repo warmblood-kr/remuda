@@ -3,7 +3,7 @@
 use remuda_core::protocol::Response;
 use std::{io, sync::Arc};
 
-pub(crate) use remuda_client_core::preview::expand_preview_rows;
+pub use remuda_client_core::preview::expand_preview_rows;
 pub use remuda_client_core::preview::{
     CaptureError, CaptureFailure, CaptureIdentity, PreviewFrame, PreviewOutput,
 };

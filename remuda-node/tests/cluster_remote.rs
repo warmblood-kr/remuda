@@ -358,6 +358,16 @@ impl Node {
         env: Vec<(String, String)>,
         server_name: Option<&str>,
     ) -> Self {
+        Self::start_fixture(label, binary, env, server_name, true)
+    }
+
+    fn start_fixture(
+        label: &str,
+        binary: PathBuf,
+        env: Vec<(String, String)>,
+        server_name: Option<&str>,
+        cluster: bool,
+    ) -> Self {
         let serial = NEXT.fetch_add(1, Ordering::Relaxed);
         // The default macOS TMPDIR (/var/folders/...) leaves too little of the
         // 104-byte sun_path for runtime/remuda/<node>.sock.
@@ -390,6 +400,9 @@ impl Node {
             bounded_inprocess_cleanup: false,
         };
         node.wait_ready();
+        if !cluster {
+            return node;
+        }
         let init = node
             .command()
             .args(["cluster", "init", "--no-listen"])
@@ -5897,7 +5910,10 @@ fn paired_inbox_presents_remote_send_reply_and_forward() {
             .rsplit_once("\n\nmessage from user at ")
             .unwrap();
         assert_eq!(actual_body, body);
-        assert!(footer.ends_with(&format!(" · reply to {id}")));
+        assert!(
+            footer.ends_with(&format!(" · reply via remuda butler reply {id}")),
+            "{footer}"
+        );
         assert_eq!(state["notices"], 0);
     };
 
@@ -6017,6 +6033,105 @@ fn paired_inbox_presents_remote_send_reply_and_forward() {
         forward["recipients"][0]["address"]["host"],
         format!("cluster:{target}")
     );
+}
+
+#[test]
+#[ignore = "requires the Butler checkout in REMUDA_BUTLER_MAIL_TEST_REPO"]
+fn paired_forward_uses_the_existing_operator_grant_and_read_only_confirmation() {
+    use remuda::workspace::inbox::{Inbox, PairedInbox, WorkspaceInboxOp};
+    use remuda_core::workspace::inbox::{
+        ForwardAction, ForwardIntent, ForwardTarget, GroupRecipient, InboxOp, RecipientRole,
+    };
+    use serde_json::Value;
+
+    let repo = PathBuf::from(std::env::var_os("REMUDA_BUTLER_MAIL_TEST_REPO").unwrap());
+    let fixture = paired_inline_mail_fixture(Node::start("forward-paired-recipient"));
+    let issuer = &fixture.primary;
+    let recipient = &fixture.home;
+    boot_paired_inline_butler(issuer, &repo, "sleep 60");
+    let instance = boot_group_butler(recipient, &repo);
+    let connection = fixture.client(fixture.profile.address);
+    let inbox = PairedInbox(connection);
+    let source = issuer.fingerprint();
+    let session = "butler".to_owned();
+    let Response::Value(seed) = inbox
+        .with_request_id("forward-paired-seed")
+        .request(InboxOp::Send {
+            session: session.clone(),
+            instance_id: instance.clone(),
+            node: Some(recipient.fingerprint()),
+            text: "Paired original".into(),
+            subject: None,
+        })
+        .unwrap()
+    else {
+        panic!("cannot seed paired Forward");
+    };
+    let seed: Value = serde_json::from_str(&seed).unwrap();
+    let target = ForwardTarget {
+        source: source.clone(),
+        message_id: seed["message_id"].as_str().unwrap().into(),
+    };
+    let call = |action, id: Option<&str>| {
+        let Response::Value(answer) = inbox
+            .workspace_inbox(&WorkspaceInboxOp::Scoped {
+                source: Some(source.clone()),
+                operation: InboxOp::ScopedForward {
+                    target: target.clone(),
+                    action,
+                },
+                request_id: id.map(str::to_owned),
+            })
+            .unwrap()
+        else {
+            panic!("cannot run scoped paired Forward");
+        };
+        serde_json::from_str::<Value>(&answer).unwrap()["value"].clone()
+    };
+    let mut intent = ForwardIntent {
+        operator_id: call(ForwardAction::Prepare, None)["operator_id"]
+            .as_str()
+            .unwrap()
+            .into(),
+        recipients: vec![GroupRecipient {
+            session,
+            instance_id: instance,
+            node: Some(recipient.fingerprint()),
+            role: RecipientRole::To,
+        }],
+        text: Some("Paired forward note".into()),
+    };
+    let id = Some("same-paired-forward");
+    let send = call(
+        ForwardAction::Submit {
+            intent: intent.clone(),
+        },
+        id,
+    );
+    assert_eq!(send["forward"], "committed", "{send}");
+    let confirm = call(
+        ForwardAction::Confirm {
+            intent: intent.clone(),
+        },
+        id,
+    );
+    assert_eq!(confirm["message_id"], send["message_id"]);
+    intent.operator_id = "01ARZ3NDEKTSV4RRFFQ69G5F00".into();
+    assert_eq!(
+        call(ForwardAction::Confirm { intent }, id)["forward"],
+        "read_only"
+    );
+    let Response::Value(opened) = inbox
+        .request(InboxOp::Open {
+            message_id: send["message_id"].as_str().unwrap().into(),
+        })
+        .unwrap()
+    else {
+        panic!("missing paired sent copy");
+    };
+    let opened: Value = serde_json::from_str(&opened).unwrap();
+    assert_eq!(opened["forward_of"], target.message_id);
+    assert_eq!(opened["text"], "Paired forward note\n\nPaired original");
 }
 
 #[cfg(target_os = "macos")]

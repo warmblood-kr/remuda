@@ -3251,6 +3251,13 @@ fn refresh<P: SessionPort + ?Sized>(
 }
 
 impl Ui {
+    fn forward_candidates(&self) -> Vec<remuda_client_core::inbox::Selection> {
+        if !self.catalog_writes_allowed() {
+            return Vec::new();
+        }
+        super::overview::forward::local_candidates(self.sessions.rows(), None).collect()
+    }
+
     fn catalog_writes_allowed(&self) -> bool {
         self.sessions.is_current() && self.node_stale.is_none() && self.daemon_gone.is_none()
     }
@@ -4112,7 +4119,9 @@ fn run_node_port<P: SessionPort + ?Sized>(
         }
         selection_moved = false;
         let event = crossterm::event::read()?;
-        if showing_overview && overview.handle(&event, &ui.keymap, || false) {
+        if showing_overview
+            && overview.handle(&event, &ui.keymap, || false, || ui.forward_candidates())
+        {
             force_refresh = true;
             continue;
         }
@@ -4137,7 +4146,12 @@ fn run_node_port<P: SessionPort + ?Sized>(
             force_refresh = true;
             continue;
         }
-        if overview.handle(&event, &ui.keymap, || ui.overview_available()) {
+        if overview.handle(
+            &event,
+            &ui.keymap,
+            || ui.overview_available(),
+            || ui.forward_candidates(),
+        ) {
             continue;
         }
         let action = match event {

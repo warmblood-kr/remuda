@@ -870,6 +870,43 @@ impl ClusterUi {
     /// Why an action must not go to this node right now, if it must not.
     /// Retained rows are for reading: only a node whose last collection
     /// succeeded authorizes input or a close, so stale rows cannot act.
+    fn forward_candidates(&self) -> Vec<remuda_client_core::inbox::Selection> {
+        use remuda_client_core::inbox::Selection;
+        let mut candidates = Vec::new();
+        if self.sessions.is_current() {
+            candidates.extend(super::overview::forward::local_candidates(
+                self.sessions.rows(),
+                self.local_fingerprint.as_deref(),
+            ));
+        }
+        for node in self
+            .remote_snapshot
+            .nodes
+            .iter()
+            .filter(|node| node.catalog_is_current())
+        {
+            candidates.extend(
+                node.sessions
+                    .iter()
+                    .filter(|row| row.alive && !row.instance_id.is_empty())
+                    .map(|row| Selection {
+                        name: row.wire_name.clone(),
+                        instance: row.instance_id.clone(),
+                        peer: Some(node.registry_key.clone()),
+                    }),
+            );
+        }
+        candidates.sort_by(|left, right| {
+            (&left.peer, &left.name, &left.instance).cmp(&(
+                &right.peer,
+                &right.name,
+                &right.instance,
+            ))
+        });
+        candidates.dedup();
+        candidates
+    }
+
     fn catalog_action_refusal(&self, peer: Option<&str>) -> Option<String> {
         match peer {
             Some(key) => self.stale_action_refusal(key),
@@ -6218,9 +6255,12 @@ fn run_loop(
             }),
         )? {
             let event = crossterm::event::read()?;
-            if overview.handle(&event, &ui.keymap, || {
-                !showing_chat && file_preview.is_none() && ui.overview_available()
-            }) {
+            if overview.handle(
+                &event,
+                &ui.keymap,
+                || !showing_chat && file_preview.is_none() && ui.overview_available(),
+                || ui.forward_candidates(),
+            ) {
                 continue;
             }
             let effect = if showing_chat {

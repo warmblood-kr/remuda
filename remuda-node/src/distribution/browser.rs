@@ -19,8 +19,11 @@ pub const EXECUTABLE: &str = if cfg!(windows) {
     "remuda-gui"
 };
 
-const INDEX_ROOT: &str = "https://warmblood-kr.github.io/remuda";
-const RELEASES: &str = "https://github.com/warmblood-kr/remuda/releases/download";
+const LEGACY_INDEX_ROOT: &str = "https://warmblood-kr.github.io/remuda";
+const LEGACY_RELEASES: &str = "https://github.com/warmblood-kr/remuda/releases/download";
+const BROWSER_RELEASES: &str = "https://github.com/warmblood-kr/remuda-browser/releases/download";
+const BROWSER_INDEX_ROOT: &str =
+    "https://github.com/warmblood-kr/remuda-browser/releases/download/browser-index";
 const LEGACY_BUILD: &str = "legacy-build";
 const METADATA_LIMIT: u64 = 64 * 1024;
 const ASSET_LIMIT: u64 = 256 * 1024 * 1024;
@@ -35,6 +38,7 @@ struct App {
     lock: &'static str,
     tag: &'static str,
     target: fn() -> &'static str,
+    legacy_feed: bool,
 }
 
 const GUI: App = App {
@@ -47,6 +51,7 @@ const GUI: App = App {
     lock: "browser-update.lock",
     tag: "browser",
     target,
+    legacy_feed: true,
 };
 
 pub mod tui {
@@ -68,6 +73,7 @@ pub mod tui {
         lock: "tui-update.lock",
         tag: "browser-tui",
         target,
+        legacy_feed: true,
     };
 
     pub fn can_install() -> bool {
@@ -106,6 +112,55 @@ pub mod tui {
     }
 }
 
+pub mod tray {
+    use super::*;
+
+    pub const EXECUTABLE: &str = if cfg!(windows) {
+        "remuda-tray.exe"
+    } else {
+        "remuda-tray"
+    };
+
+    pub(super) const TRAY: App = App {
+        label: "Remuda Tray",
+        entry_kind: "Tray",
+        index: "tray-latest.json",
+        asset: "remuda-tray",
+        executable: EXECUTABLE,
+        selection: "tray-selection.json",
+        lock: "tray-update.lock",
+        tag: "browser-tray",
+        target,
+        legacy_feed: false,
+    };
+
+    pub fn launch_path(cli: &Path) -> Result<Option<PathBuf>, String> {
+        if let Some(root) = store() {
+            if let Some(path) = super::select(&TRAY, &root)? {
+                return Ok(Some(path));
+            }
+        }
+        let sibling = cli.with_file_name(EXECUTABLE);
+        check_entry(&TRAY, &sibling, false).map(|present| present.then_some(sibling))
+    }
+
+    pub fn install(channel: Option<&str>) -> Result<String, String> {
+        let root = store().ok_or("cannot find the user data directory for Remuda Tray")?;
+        fs::create_dir_all(root.parent().expect("Tray store has a parent"))
+            .map_err(|error| format!("cannot create the Remuda app directory: {error}"))?;
+        super::install_app(&TRAY, &root, channel)
+    }
+
+    pub fn rollback() -> Result<String, String> {
+        let root = store().ok_or("cannot find the user data directory for Remuda Tray")?;
+        super::rollback_app(&TRAY, &root)
+    }
+
+    pub(super) fn store() -> Option<PathBuf> {
+        super::super::data_home().map(|base| base.join("remuda/apps/tray"))
+    }
+}
+
 #[derive(Deserialize)]
 struct Index {
     schema: u8,
@@ -122,11 +177,37 @@ struct Release {
     sha256: String,
 }
 
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+enum Publisher {
+    #[default]
+    Legacy,
+    Browser,
+}
+
+impl Publisher {
+    fn index_root(self) -> &'static str {
+        match self {
+            Self::Legacy => LEGACY_INDEX_ROOT,
+            Self::Browser => BROWSER_INDEX_ROOT,
+        }
+    }
+
+    fn releases(self) -> &'static str {
+        match self {
+            Self::Legacy => LEGACY_RELEASES,
+            Self::Browser => BROWSER_RELEASES,
+        }
+    }
+}
+
 #[derive(Clone, Deserialize, Serialize, PartialEq, Eq)]
 struct Installed {
     #[serde(flatten)]
     release: Release,
     channel: String,
+    #[serde(default)]
+    publisher: Publisher,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -235,12 +316,20 @@ fn install_app(app: &App, root: &Path, channel: Option<&str>) -> Result<String, 
             .map(|state| state.active.channel.clone())
             .unwrap_or_else(super::channel)
     });
-    let release = latest(app, &channel)?;
-    let candidate = Installed { release, channel };
+    let active_publisher = old
+        .as_ref()
+        .map_or(Publisher::Legacy, |state| state.active.publisher);
+    let (release, publisher) = latest(app, &channel, active_publisher)?;
+    let candidate = Installed {
+        release,
+        channel,
+        publisher,
+    };
     if let Some(state) = &old {
         check_version(&state.active, &candidate)?;
     }
     install_slot(app, root, &candidate)?;
+    super::update_progress::report("installing");
     #[cfg(target_os = "macos")]
     if app.tag == GUI.tag {
         let path = build_slot(app, root, &candidate.release.build, false)?
@@ -431,25 +520,71 @@ fn target() -> &'static str {
     }
 }
 
-fn latest(app: &App, channel: &str) -> Result<Release, String> {
+fn latest(app: &App, channel: &str, active: Publisher) -> Result<(Release, Publisher), String> {
     let target = (app.target)();
     if target.is_empty() {
         return Err(format!("no {} releases for this platform", app.label));
     }
-    read_index(app, Duration::from_secs(120))?
-        .release(channel, target)?
-        .cloned()
-        .ok_or_else(|| format!("no {channel} {} release for {target}", app.label))
+    let allow_legacy = app.legacy_feed && active == Publisher::Legacy;
+    let wait = if allow_legacy { 8 } else { 120 };
+    match download_index(app, Publisher::Browser, Duration::from_secs(wait)) {
+        Ok(bytes) => {
+            let index = decode_index(&bytes)?;
+            if let Some(release) = index.release(channel, target)? {
+                return Ok((release.clone(), Publisher::Browser));
+            }
+        }
+        Err(error) if !allow_legacy => return Err(error),
+        Err(_) => {}
+    }
+    // Existing installations can stay on the retained feed until Browser
+    // publishes this target. An adopted Browser slot stays on that publisher.
+    if allow_legacy {
+        let bytes = download_index(app, Publisher::Legacy, Duration::from_secs(112))?;
+        let index = decode_index(&bytes)?;
+        if let Some(release) = index.release(channel, target)? {
+            return Ok((release.clone(), Publisher::Legacy));
+        }
+    }
+    Err(format!("no {channel} {} release for {target}", app.label))
 }
 
-fn read_index(app: &App, timeout: Duration) -> Result<Index, String> {
-    let index_url = format!("{INDEX_ROOT}/{}", app.index);
-    let bytes = super::download::https(&index_url, METADATA_LIMIT, timeout, None)?;
-    let index: Index = from_metadata(&bytes)?;
+fn download_index(app: &App, publisher: Publisher, timeout: Duration) -> Result<Vec<u8>, String> {
+    let index_url = format!("{}/{}", publisher.index_root(), app.index);
+    super::download::https(&index_url, METADATA_LIMIT, timeout, None)
+}
+
+fn decode_index(bytes: &[u8]) -> Result<Index, String> {
+    let index: Index = from_metadata(bytes)?;
     if index.schema != 1 {
         return Err("unsupported app release index schema".into());
     }
     Ok(index)
+}
+
+fn read_index(app: &App, timeout: Duration) -> Result<Index, String> {
+    if !app.legacy_feed {
+        return decode_index(&download_index(app, Publisher::Browser, timeout)?);
+    }
+    let modern = download_index(app, Publisher::Browser, timeout / 2);
+    let legacy = || download_index(app, Publisher::Legacy, timeout / 2);
+    match modern {
+        Ok(bytes) => {
+            let mut index = decode_index(&bytes)?;
+            // Inventory can show both channels during the transition. The
+            // installer still selects one publisher for index and asset.
+            if let Ok(old) = legacy().and_then(|bytes| decode_index(&bytes)) {
+                for (target, entry) in old.stable {
+                    index.stable.entry(target).or_insert(entry);
+                }
+                for (target, entry) in old.nightly {
+                    index.nightly.entry(target).or_insert(entry);
+                }
+            }
+            Ok(index)
+        }
+        Err(_) => decode_index(&legacy()?),
+    }
 }
 
 impl Index {
@@ -513,6 +648,7 @@ fn check_version(current: &Installed, candidate: &Installed) -> Result<(), Strin
 fn install_slot(app: &App, root: &Path, candidate: &Installed) -> Result<(), String> {
     let release = &candidate.release;
     if let Some(path) = build_slot(app, root, &release.build, false)? {
+        super::update_progress::report("verifying");
         return verify_slot(app, &path, release);
     }
     let version = &release.version;
@@ -523,13 +659,16 @@ fn install_slot(app: &App, root: &Path, candidate: &Installed) -> Result<(), Str
     } else {
         format!("{}-{version}", app.tag)
     };
-    let url = format!("{RELEASES}/{tag}/{}-{target}{suffix}", app.asset);
-    let bytes = download(&url, ASSET_LIMIT)?;
+    let releases = candidate.publisher.releases();
+    let url = format!("{releases}/{tag}/{}-{target}{suffix}", app.asset);
+    let bytes = super::download::package(&url, ASSET_LIMIT, Duration::from_secs(120), None)?;
+    super::update_progress::report("verifying");
     verify_digest(app, Sha256::digest(&bytes), release)?;
     let path = build_slot(app, root, &release.build, true)?.expect("create yields a slot");
     if check_entry(app, &path, false)? {
         return verify_slot(app, &path, release);
     }
+    super::update_progress::report("installing");
     atomic::write_atomic(&path, &bytes, 0o755)
         .map_err(|error| format!("cannot install app executable: {error}"))
 }
@@ -557,10 +696,6 @@ fn verify_digest(
         ));
     }
     Ok(())
-}
-
-fn download(url: &str, max: u64) -> Result<Vec<u8>, String> {
-    super::download::https(url, max, Duration::from_secs(120), None)
 }
 
 #[cfg(all(test, unix))]

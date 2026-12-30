@@ -2,7 +2,10 @@
 
 use mlua::{Function, Lua, Table, Value};
 use remuda_core::workspace::{
-    inbox::{DirectReplyAction, GroupRecipient, GroupReplyAction, InboxOp, RecipientRole},
+    inbox::{
+        ComposeAction, ComposeTarget, DirectReplyAction, ForwardAction, GroupRecipient,
+        GroupReplyAction, GroupReplySubsetIntent, InboxOp, RecipientRole, ThreadRemovalAction,
+    },
     schedule::ScheduleOp,
 };
 
@@ -68,8 +71,54 @@ fn valid_group_recipients(recipients: &[GroupRecipient]) -> bool {
             .any(|recipient| recipient.role == RecipientRole::To)
 }
 
-fn valid_scoped_reply(operation: &InboxOp) -> bool {
+fn valid_group_reply_intent(intent: &GroupReplySubsetIntent) -> bool {
+    match intent {
+        GroupReplySubsetIntent::Prepare => true,
+        GroupReplySubsetIntent::Submit { text, audience }
+        | GroupReplySubsetIntent::Confirm { text, audience } => {
+            valid_body(text) && !audience.is_empty() && audience.len() <= BODY_LIMIT
+        }
+    }
+}
+
+fn valid_compose_operation(target: &ComposeTarget, action: &ComposeAction) -> bool {
+    valid_identity(&target.source)
+        && target.topic.as_ref().is_none_or(|topic| {
+            valid_identity(&topic.parent_id)
+                && valid_cursor(topic.revision)
+                && valid_explicit_recipients(&topic.active)
+                && topic
+                    .active
+                    .iter()
+                    .all(|recipient| recipient.role == RecipientRole::To)
+        })
+        && match action {
+            ComposeAction::Prepare => true,
+            ComposeAction::Submit { intent } | ComposeAction::Confirm { intent } => {
+                valid_identity(&intent.operator_id)
+                    && valid_group_recipients(&intent.recipients)
+                    && valid_body(&intent.text)
+                    && intent.subject.as_deref().is_none_or(valid_subject)
+                    && (target.topic.is_none() || intent.subject.is_some())
+            }
+        }
+}
+
+fn valid_scoped_operation(operation: &InboxOp) -> bool {
     match operation {
+        InboxOp::ScopedCompose { target, action } => valid_compose_operation(target, action),
+        InboxOp::ScopedForward { target, action } => {
+            valid_identity(&target.source)
+                && valid_identity(&target.message_id)
+                && match action {
+                    ForwardAction::Prepare => true,
+                    ForwardAction::Submit { intent } | ForwardAction::Confirm { intent } => {
+                        valid_identity(&intent.operator_id)
+                            && valid_group_recipients(&intent.recipients)
+                            && intent.text.as_deref().is_none_or(valid_body)
+                    }
+                }
+        }
         InboxOp::DirectReply { target, action } => {
             valid_identity(&target.source)
                 && valid_identity(&target.operator_id)
@@ -84,16 +133,63 @@ fn valid_scoped_reply(operation: &InboxOp) -> bool {
                     }
                 }
         }
+        InboxOp::GuardedThreadRemove { target, action } => {
+            let (ThreadRemovalAction::Submit { intent } | ThreadRemovalAction::Confirm { intent }) =
+                action;
+            valid_identity(&target.source)
+                && valid_identity(&target.operator_id)
+                && valid_identity(&target.thread_id)
+                && valid_identity(&target.message_id)
+                && intent.revision > 0
+                && valid_cursor(intent.revision)
+                && valid_recipient(&intent.recipient)
+                && intent.recipient.role == RecipientRole::To
+        }
         InboxOp::GuardedGroupReply { target, action } => {
             valid_identity(&target.source)
                 && valid_identity(&target.operator_id)
                 && valid_identity(&target.thread_id)
                 && valid_identity(&target.message_id)
                 && match action {
+                    GroupReplyAction::SelectedSubset { recipients, intent } => {
+                        recipients.len() >= 2
+                            && valid_explicit_recipients(recipients)
+                            && recipients
+                                .iter()
+                                .all(|recipient| recipient.role == RecipientRole::To)
+                            && valid_group_reply_intent(intent)
+                    }
+                    GroupReplyAction::ExplicitRecipients { recipients, intent } => {
+                        valid_explicit_recipients(recipients) && valid_group_reply_intent(intent)
+                    }
+                    GroupReplyAction::Admit { recipient, intent } => {
+                        valid_recipient(recipient)
+                            && recipient.role == RecipientRole::To
+                            && valid_group_reply_intent(intent)
+                    }
                     GroupReplyAction::Prepare => true,
+                    GroupReplyAction::PrepareSelected { recipient } => {
+                        valid_recipient(recipient) && recipient.role == RecipientRole::To
+                    }
                     GroupReplyAction::Submit { text, audience }
                     | GroupReplyAction::Confirm { text, audience } => {
                         valid_body(text) && !audience.is_empty() && audience.len() <= BODY_LIMIT
+                    }
+                    GroupReplyAction::SubmitSelected {
+                        recipient,
+                        text,
+                        audience,
+                    }
+                    | GroupReplyAction::ConfirmSelected {
+                        recipient,
+                        text,
+                        audience,
+                    } => {
+                        valid_recipient(recipient)
+                            && recipient.role == RecipientRole::To
+                            && valid_body(text)
+                            && !audience.is_empty()
+                            && audience.len() <= BODY_LIMIT
                     }
                 }
         }
@@ -104,9 +200,11 @@ fn valid_scoped_reply(operation: &InboxOp) -> bool {
 pub(super) fn validate(operation: &InboxOp) -> Result<(), String> {
     let valid = match operation {
         InboxOp::ScheduledMail { operation } => return operation.validate(),
-        InboxOp::DirectReply { .. } | InboxOp::GuardedGroupReply { .. } => {
-            valid_scoped_reply(operation)
-        }
+        InboxOp::ScopedForward { .. }
+        | InboxOp::DirectReply { .. }
+        | InboxOp::ScopedCompose { .. }
+        | InboxOp::GuardedGroupReply { .. }
+        | InboxOp::GuardedThreadRemove { .. } => valid_scoped_operation(operation),
         InboxOp::SessionInbox {
             session,
             instance_id,
@@ -152,6 +250,10 @@ pub(super) fn validate(operation: &InboxOp) -> Result<(), String> {
                 && watched.len() <= 128
                 && watched.iter().all(|id| valid_identity(id))
         }
+        InboxOp::ButlerTaskResult {
+            thread_id,
+            event_id,
+        } => valid_identity(thread_id) && event_id.as_deref().is_none_or(valid_identity),
         InboxOp::Send {
             session,
             instance_id,
@@ -258,17 +360,18 @@ pub(super) fn validate_paired_id(operation: &InboxOp, id: Option<&str>) -> Resul
             return Err("schedule request ID does not match creation ID".into());
         }
     }
-    let prepare_reply = match operation {
+    let prepare = match operation {
+        InboxOp::ScopedForward { action, .. } => Some(matches!(action, ForwardAction::Prepare)),
+        InboxOp::ScopedCompose { action, .. } => Some(matches!(action, ComposeAction::Prepare)),
         InboxOp::DirectReply { action, .. } => Some(matches!(action, DirectReplyAction::Prepare)),
-        InboxOp::GuardedGroupReply { action, .. } => {
-            Some(matches!(action, GroupReplyAction::Prepare))
-        }
+        InboxOp::GuardedGroupReply { action, .. } => Some(action.is_prepare()),
+        InboxOp::GuardedThreadRemove { .. } => Some(false),
         _ => None,
     };
-    if prepare_reply.is_some_and(|prepare| {
+    if prepare.is_some_and(|prepare| {
         id.is_none() != prepare || id.is_some_and(|id| id.starts_with("butler_mcp_"))
     }) {
-        return Err("invalid scoped reply request ID".into());
+        return Err("invalid scoped mail request ID".into());
     }
     match id {
         Some(value)
@@ -424,6 +527,108 @@ mod tests {
     use super::*;
 
     #[test]
+    fn explicit_admission_has_its_own_validated_to_only_phase() {
+        use remuda_core::workspace::inbox::GroupReplyTarget;
+        let target = GroupReplyTarget {
+            source: "origin".into(),
+            operator_id: "operator".into(),
+            thread_id: "root".into(),
+            message_id: "parent".into(),
+        };
+        let operation = |role, intent| InboxOp::GuardedGroupReply {
+            target: target.clone(),
+            action: GroupReplyAction::Admit {
+                recipient: GroupRecipient {
+                    session: "new-member".into(),
+                    instance_id: "new-instance".into(),
+                    node: None,
+                    role,
+                },
+                intent,
+            },
+        };
+        let prepare = operation(RecipientRole::To, GroupReplySubsetIntent::Prepare);
+        let submitted = operation(
+            RecipientRole::To,
+            GroupReplySubsetIntent::Submit {
+                text: "Welcome".into(),
+                audience: "approved".into(),
+            },
+        );
+        let confirm = operation(
+            RecipientRole::To,
+            GroupReplySubsetIntent::Confirm {
+                text: "Welcome".into(),
+                audience: "approved".into(),
+            },
+        );
+        assert!(validate(&prepare).is_ok() && validate_paired_id(&prepare, None).is_ok());
+        assert!(!prepare.is_write() && submitted.is_write() && !confirm.is_write());
+        assert!(
+            validate(&submitted).is_ok()
+                && validate_paired_id(&submitted, Some("one-invite")).is_ok()
+        );
+        assert!(validate_paired_id(&confirm, None).is_err());
+        assert!(validate(&operation(
+            RecipientRole::Cc,
+            GroupReplySubsetIntent::Prepare
+        ))
+        .is_err());
+        assert!(serde_json::to_string(&prepare)
+            .unwrap()
+            .contains("\"mode\":\"admit\""));
+    }
+
+    #[test]
+    fn guarded_removal_is_native_exact_and_confirmation_is_read_only() {
+        use remuda_core::workspace::inbox::{
+            GroupReplyTarget, ThreadRemovalAction, ThreadRemovalIntent,
+        };
+        let target = GroupReplyTarget {
+            source: "exact-origin".into(),
+            operator_id: "operator".into(),
+            thread_id: "root".into(),
+            message_id: "parent".into(),
+        };
+        let mut intent = ThreadRemovalIntent {
+            revision: 7,
+            pending: true,
+            recipient: GroupRecipient {
+                session: "member".into(),
+                instance_id: "instance".into(),
+                node: None,
+                role: RecipientRole::To,
+            },
+        };
+        let check = InboxOp::GuardedThreadRemove {
+            target: target.clone(),
+            action: ThreadRemovalAction::Confirm {
+                intent: intent.clone(),
+            },
+        };
+        assert!(validate(&check).is_ok());
+        assert_eq!(check.native_reply_source(), Some("exact-origin"));
+        assert!(!check.is_write());
+        assert!(validate_paired_id(&check, Some("one-remove")).is_ok());
+        assert!(validate_paired_id(&check, None).is_err());
+        assert!(validate_paired_id(&check, Some("butler_mcp_forbidden")).is_err());
+        let submit = InboxOp::GuardedThreadRemove {
+            target: target.clone(),
+            action: ThreadRemovalAction::Submit {
+                intent: intent.clone(),
+            },
+        };
+        assert!(submit.is_write());
+        assert!(validate(&submit).is_ok());
+        intent.recipient.role = RecipientRole::Cc;
+        assert!(validate(&InboxOp::GuardedThreadRemove {
+            target,
+            action: ThreadRemovalAction::Submit { intent },
+        })
+        .is_err());
+    }
+
+    #[test]
     fn selected_group_replies_require_exact_to_recipients_and_compatible_butler() {
         let recipient = GroupRecipient {
             session: "agent".into(),
@@ -458,6 +663,52 @@ mod tests {
             let error = run(&lua, &operation, paired).unwrap_err().to_string();
             assert!(error.contains("Butler at this mailbox must be upgraded"));
         }
+    }
+
+    #[test]
+    fn guarded_selected_reply_cannot_use_cc_or_skip_its_request_id() {
+        use remuda_core::workspace::inbox::GroupReplyTarget;
+
+        let recipient = GroupRecipient {
+            session: "agent".into(),
+            instance_id: "instance".into(),
+            node: None,
+            role: RecipientRole::To,
+        };
+        let operation = |action| InboxOp::GuardedGroupReply {
+            target: GroupReplyTarget {
+                source: "source".into(),
+                operator_id: "operator".into(),
+                thread_id: "thread".into(),
+                message_id: "parent".into(),
+            },
+            action,
+        };
+        let prepare = operation(GroupReplyAction::PrepareSelected {
+            recipient: recipient.clone(),
+        });
+        assert!(!prepare.is_write());
+        assert!(validate(&prepare).is_ok());
+        assert!(validate_paired_id(&prepare, None).is_ok());
+        assert!(validate_paired_id(&prepare, Some("request")).is_err());
+        let submit = operation(GroupReplyAction::SubmitSelected {
+            recipient: recipient.clone(),
+            text: "reply".into(),
+            audience: "approved".into(),
+        });
+        assert!(submit.is_write());
+        assert!(validate_paired_id(&submit, None).is_err());
+        assert!(validate_paired_id(&submit, Some("request")).is_ok());
+        let confirm = operation(GroupReplyAction::ConfirmSelected {
+            recipient: GroupRecipient {
+                role: RecipientRole::Cc,
+                ..recipient
+            },
+            text: "reply".into(),
+            audience: "approved".into(),
+        });
+        assert!(!confirm.is_write());
+        assert!(validate(&confirm).is_err());
     }
 
     #[test]

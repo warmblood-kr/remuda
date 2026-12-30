@@ -155,7 +155,7 @@ const BINDING_KEYS: &[BindingKey] = &[
     binding(KeyCode::BackTab, "<backtab>", "Shift-Tab", &[]),
 ];
 
-pub(super) fn named_code(code: KeyCode) -> Option<&'static str> {
+pub fn named_code(code: KeyCode) -> Option<&'static str> {
     BINDING_KEYS
         .iter()
         .find(|key| key.code == code)

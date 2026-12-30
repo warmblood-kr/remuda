@@ -2798,7 +2798,7 @@ fn handle_request(
                         .paired_inbox(operation, mailbox, request_id.as_deref())
                         .map_or_else(Response::error, Response::Value));
                 }
-                inbox::route_native(&destination, operation, request_id.as_deref())
+                inbox::route_native(&destination, operation, request_id.as_deref(), None)
             };
             let response = operation().unwrap_or_else(|error| Response::error(error.to_string()));
             reply(&stream, &response)

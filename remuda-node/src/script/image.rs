@@ -939,6 +939,9 @@ impl Image {
         if !matches!(caller.kind, CallerKind::Outside) {
             return Err("workspace inbox requires the local operator".into());
         }
+        if matches!(operation, InboxOp::ButlerTaskResult { .. }) {
+            return Err("task results require the local Butler tunnel".into());
+        }
         self.operator_inbox(operation, caller, None)
     }
 
@@ -962,11 +965,14 @@ impl Image {
         mailbox: String,
         request_id: Option<&str>,
     ) -> Result<String, String> {
-        if matches!(operation, InboxOp::SessionInbox { .. }) {
+        if matches!(
+            operation,
+            InboxOp::SessionInbox { .. } | InboxOp::ButlerTaskResult { .. }
+        ) {
             return Err("operator inbox access denied".into());
         }
         script::inbox::validate_paired_id(&operation, request_id)?;
-        let origin = if let Some(source) = operation.native_reply_source() {
+        let origin = if let Some(source) = operation.pinned_source() {
             let origin = crate::cluster::membership::nodes::load()
                 .map_err(|error| error.to_string())?
                 .map_or_else(
@@ -1005,6 +1011,7 @@ impl Image {
             operation,
             InboxOp::Archive { .. }
                 | InboxOp::History { .. }
+                | InboxOp::ButlerTaskResult { .. }
                 | InboxOp::Send { .. }
                 | InboxOp::Reply { .. }
         ) {
@@ -1030,15 +1037,19 @@ impl Image {
         caller: CallerContext,
         scope: Option<ScopedInbox>,
     ) -> Result<String, String> {
-        if matches!(&operation, InboxOp::GuardedGroupReply { .. })
-            && !matches!(
-                &scope,
-                Some(ScopedInbox::Paired {
-                    origin: Some(_),
-                    ..
-                })
-            )
-        {
+        if matches!(
+            &operation,
+            InboxOp::GuardedGroupReply { .. }
+                | InboxOp::GuardedThreadRemove { .. }
+                | InboxOp::ScopedForward { .. }
+                | InboxOp::ScopedCompose { .. }
+        ) && !matches!(
+            &scope,
+            Some(ScopedInbox::Paired {
+                origin: Some(_),
+                ..
+            })
+        ) {
             return Err("operator inbox access denied".into());
         }
         script::inbox::validate(&operation)?;

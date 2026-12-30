@@ -1043,6 +1043,15 @@ mod tests {
             request_id: None,
         })
         .is_err());
+        assert!(authorize(&Request::LocalButlerInbox {
+            workspace_id: Some("example".into()),
+            operation: remuda_core::workspace::inbox::InboxOp::ButlerTaskResult {
+                thread_id: "example".into(),
+                event_id: Some("evt_example".into()),
+            },
+            request_id: None,
+        })
+        .is_err());
         assert!(authorize(&Request::LocalOperatorInboxAccess { enabled: false }).is_err());
         assert!(authorize(&Request::LocalOperatorInboxGrant {
             node: "example".into(),

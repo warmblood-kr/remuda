@@ -2082,6 +2082,7 @@ fn paired_inbox_reply(
                         request,
                         is_owner.then_some(&state.owner_inbox),
                         dispatch.as_ref(),
+                        None,
                     )
                 } else if let Some(request) = payload.strip_prefix(inbox::CLIENT_WORKSPACE) {
                     state

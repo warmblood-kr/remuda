@@ -32,11 +32,16 @@ impl Inbox for Fixture {
             }
             InboxOp::ReplyEvents { .. } => json!({ "events": [], "after_seq": 0 }),
             InboxOp::Reply { .. } => return Ok(Response::Uncertain),
-            InboxOp::DirectReply { .. } | InboxOp::GuardedGroupReply { .. } => {
+            InboxOp::DirectReply { .. }
+            | InboxOp::GuardedGroupReply { .. }
+            | InboxOp::GuardedThreadRemove { .. } => {
                 panic!("unexpected Native TUI reply request")
             }
             InboxOp::ScheduledMail { .. } => panic!("unexpected schedule request"),
             InboxOp::SessionInbox { .. } => panic!("unexpected session inbox request"),
+            InboxOp::ButlerTaskResult { .. } => panic!("unexpected local Butler result request"),
+            InboxOp::ScopedForward { .. } => panic!("unexpected scoped Forward request"),
+            InboxOp::ScopedCompose { .. } => panic!("unexpected scoped compose request"),
             InboxOp::ThreadRoster { .. }
             | InboxOp::ThreadSend { .. }
             | InboxOp::ThreadAdmit { .. }
@@ -372,7 +377,31 @@ fn pasted_conversation_image_is_attached_and_sent_with_its_draft(cx: &mut TestAp
         fn supports_attachments(&self) -> bool {
             true
         }
+        fn prepare_attachment(
+            &self,
+            name: &str,
+            bytes: &[u8],
+        ) -> Result<inbox::AttachmentPublication, String> {
+            let uri = self.store_attachment(name, bytes)?;
+            if name == "notes.txt" {
+                let attempts = std::sync::atomic::AtomicUsize::new(0);
+                return Ok(inbox::AttachmentPublication::Local {
+                    uri,
+                    retry: Box::new(move || {
+                        if attempts.fetch_add(1, std::sync::atomic::Ordering::Relaxed) == 0 {
+                            Err("still offline".into())
+                        } else {
+                            Ok(())
+                        }
+                    }),
+                });
+            }
+            Ok(inbox::AttachmentPublication::Ready(uri))
+        }
         fn store_attachment(&self, name: &str, bytes: &[u8]) -> Result<String, String> {
+            if name == "offline.txt" {
+                return Err("No other Drive node confirmed a copy.".into());
+            }
             if name == "clipboard-image.png" {
                 assert_eq!(bytes, b"\x89PNG\r\n\x1a\nfixture");
                 Ok("remuda:///conversation-attachments/hash/clipboard-image.png".into())
@@ -433,6 +462,23 @@ fn pasted_conversation_image_is_attached_and_sent_with_its_draft(cx: &mut TestAp
     #[cfg(any(windows, target_os = "macos"))]
     let selected_file = {
         let directory = tempfile::tempdir().unwrap();
+        let failed = directory.path().join("offline.txt");
+        std::fs::write(&failed, b"fixture").unwrap();
+        click(cx, "conversation-attach");
+        cx.simulate_path_prompt_response(|_| Some(vec![failed]));
+        wait_for(&view, cx, |gui| {
+            matches!(state(gui).upload, super::attachments::Upload::Failed)
+        });
+        view.update_in(cx, |gui, window, cx| gui.send_conversation(window, cx));
+        assert!(!requests
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|r| matches!(r, InboxOp::Send { .. })));
+        click(cx, "conversation-dismiss-failed-attachment");
+        wait_for(&view, cx, |gui| {
+            matches!(state(gui).upload, super::attachments::Upload::Idle)
+        });
         let path = directory.path().join("notes.txt");
         std::fs::write(&path, b"file contents").unwrap();
         click(cx, "conversation-attach");
@@ -441,6 +487,21 @@ fn pasted_conversation_image_is_attached_and_sent_with_its_draft(cx: &mut TestAp
             assert!(options.files && !options.directories);
             Some(vec![path])
         });
+        wait_for(&view, cx, |gui| {
+            matches!(state(gui).upload, super::attachments::Upload::Local(..))
+        });
+        drop(directory);
+        view.update_in(cx, |gui, window, cx| gui.send_conversation(window, cx));
+        assert!(!requests
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|r| matches!(r, InboxOp::Send { .. })));
+        click(cx, "conversation-retry-attachment");
+        wait_for(&view, cx, |gui| {
+            state(gui).notice.as_ref().map(Notice::text) == Some("still offline")
+        });
+        click(cx, "conversation-retry-attachment");
         wait_for(&view, cx, |gui| {
             state(gui).attachments.len() == 2
                 && !(gui.conversation.mail_pending || gui.conversation.history_pending)
@@ -457,7 +518,7 @@ fn pasted_conversation_image_is_attached_and_sent_with_its_draft(cx: &mut TestAp
     assert!(requests.lock().unwrap().iter().any(|request| matches!(
         request,
         InboxOp::Send { text, .. }
-            if text == &format!("Here is the screenshot\n\n![clipboard-image.png](<remuda:///conversation-attachments/hash/clipboard-image.png>){selected_file}")
+            if text == &format!("![clipboard-image.png](<remuda:///conversation-attachments/hash/clipboard-image.png>){selected_file}\n\nHere is the screenshot")
     )));
 }
 

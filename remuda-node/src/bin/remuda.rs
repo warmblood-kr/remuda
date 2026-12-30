@@ -281,14 +281,14 @@ fn app_command(args: &[&str]) -> ExitCode {
     if args.is_empty() {
         return component_inventory::apps();
     }
-    const USAGE: &str = "Usage: remuda app\n       remuda app <browser|tui> install|upgrade [--channel stable|nightly]\n       remuda app <browser|tui> rollback";
+    const USAGE: &str = "Usage: remuda app\n       remuda app <browser|tui|tray> install|upgrade [--channel stable|nightly]\n       remuda app <browser|tui|tray> rollback";
     if matches!(
         args,
         ["-h" | "--help" | "help"]
-            | ["browser" | "tui"]
-            | ["browser" | "tui", "-h" | "--help" | "help"]
+            | ["browser" | "tui" | "tray"]
+            | ["browser" | "tui" | "tray", "-h" | "--help" | "help"]
     ) {
-        println!("{USAGE}\nManage the native Browser GUI and TUI independently of the daemon and its mods.");
+        println!("{USAGE}\nManage Browser, TUI and Tray separately from the daemon and its mods.");
         return ExitCode::SUCCESS;
     }
     let (app, install, channel) = match args {
@@ -302,6 +302,8 @@ fn app_command(args: &[&str]) -> ExitCode {
     let result = match app {
         "tui" if install => dist::browser::tui::install(channel),
         "tui" => dist::browser::tui::rollback(),
+        "tray" if install => dist::browser::tray::install(channel),
+        "tray" => dist::browser::tray::rollback(),
         "browser" => browser_app(install, channel),
         _ => return fail(USAGE),
     };
@@ -354,9 +356,11 @@ fn tray_command(args: &[&str]) -> ExitCode {
         };
         let result = match args {
             [] => desktop_tray::spawn(&cli),
-            ["--foreground"] => {
-                desktop_tray::run(Some(&cli), None).map_err(|error| error.to_string())
-            }
+            ["--foreground"] => match dist::browser::tray::launch_path(&cli) {
+                Ok(Some(app)) => run_installed_tray(&app, &cli),
+                Ok(None) => desktop_tray::run(Some(&cli), None).map_err(|error| error.to_string()),
+                Err(error) => Err(error),
+            },
             _ => return fail("Usage: remuda tray"),
         };
         match result {
@@ -370,6 +374,24 @@ fn tray_command(args: &[&str]) -> ExitCode {
             return code;
         }
         fail("the Remuda tray is available on macOS and Windows")
+    }
+}
+
+#[cfg(any(target_os = "macos", windows))]
+fn run_installed_tray(app: &Path, cli: &Path) -> Result<(), String> {
+    let mut command = std::process::Command::new(app);
+    command.env(dist::TRAY_CLI_ENV, cli);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    let status = command.status().map_err(|error| error.to_string())?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(format!("standalone Tray exited with {status}"))
     }
 }
 
@@ -507,6 +529,12 @@ fn dispatch_cli_command(
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => fail(format!("butler MCP: {error}")),
         },
+        "mcp" if matches!(rest, ["--butler", "--events" | "--result-events"]) => {
+            match remuda::mcp::butler::serve_events(path, rest[1] == "--result-events") {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(error) => fail(format!("butler MCP events: {error}")),
+            }
+        }
         "mcp" => match ensure_no_args("mcp", rest) {
             Err(code) => code,
             Ok(()) => with_daemon(server, path, |path| {
@@ -1219,7 +1247,7 @@ Local node and updates
   remuda reload [--check]        reload while preserving supported sessions
   remuda stop [-f|--force]        stop the daemon and end its sessions
   remuda app                     show installed applications and updates
-  remuda app <browser|tui> install|upgrade|rollback
+  remuda app <browser|tui|tray> install|upgrade|rollback
   remuda mod                     show known and installed extensions
   remuda mod install|list|info|test|upgrade|remove
 

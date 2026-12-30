@@ -586,3 +586,690 @@ fn assert_group_reply_delivery(peer: &Node, home: &Node, timeout: Duration) {
         ) == "delivered"
     });
 }
+
+#[test]
+#[ignore = "requires real Butler mod in REMUDA_BUTLER_MAIL_TEST_REPO"]
+fn f8_forward_confirms_only_the_exact_source_after_response_loss() {
+    let repo = PathBuf::from(std::env::var_os("REMUDA_BUTLER_MAIL_TEST_REPO").unwrap());
+    let home = operator_node("forward-home");
+    let peer = operator_node("forward-peer");
+    admit_pair(&home, &peer);
+    let peer_listener = Listener::start(&peer);
+    let home_listener = Listener::start(&home);
+    point_client_at(&home, &peer, &peer_listener);
+    point_client_at(&peer, &home, &home_listener);
+    boot_paired_inline_butler(&home, &repo, "sleep 120");
+    boot_paired_inline_butler(&peer, &repo, "sleep 120");
+    inbox_seed(&home, "HOME_COLLISION", 1, false);
+    inbox_seed(&peer, "PEER_FORWARD_ORIGINAL", 1, false);
+    eval_node(
+        &peer,
+        r#"
+        local run = remuda._butler_paired_inbox
+        remuda._qa_forward_calls = 0
+        remuda._butler_paired_inbox = function(request, ...)
+          local receipt = run(request, ...)
+          if request.kind == 'scoped_forward' and request.action.mode == 'submit' then
+            remuda._qa_forward_calls = remuda._qa_forward_calls + 1
+            assert(receipt.message_id)
+            error('fixture lost successful Forward response')
+          end
+          return receipt
+        end
+        remuda._qa_forward_transport = remuda.cluster._peer_inbox_start
+        remuda.cluster._peer_inbox_start = function() return nil end
+        "#,
+    );
+    let peer_id = peer.fingerprint();
+    let label = remuda::cluster::membership::addressing::node_label(&peer_id);
+    let timeout = Duration::from_secs(15);
+    let mut tui = overview_tui(&home, Some(&format!("{label}/butler")));
+    tui.wait_for("Remuda >", timeout);
+    tui.writer.write_all(b"\x1c\x1b[19~").unwrap();
+    tui.wait_for("HOME_COLLISION", timeout);
+    tui.wait_for("PEER_FORWARD_ORIGINAL", timeout);
+    tui_select(&mut tui, "PEER_FORWARD_ORIGINAL");
+    tui.writer.write_all(b"\r").unwrap();
+    tui.wait_for("f forward", timeout);
+    let before = sqlite_state(&peer);
+    tui.writer.write_all(b"f\r\x1b").unwrap();
+    tui.wait_for("f forward", timeout);
+    assert_eq!(sqlite_state(&peer), before);
+    tui.writer.write_all(b"f\r").unwrap();
+    let home_label = remuda::cluster::membership::addressing::node_label(&home.fingerprint());
+    tui.wait_for(&home_label, timeout);
+    tui.wait_for(&label, timeout);
+    tui_select(&mut tui, &home_label);
+    tui.writer.write_all(b"t").unwrap();
+    tui.wait_for(&format!("To  butler · {home_label}"), timeout);
+    tui_select(&mut tui, &label);
+    tui.writer.write_all(b"c\r").unwrap();
+    tui.wait_for("Optional note", timeout);
+    tui.writer.write_all(b"Forward evidence\r").unwrap();
+    tui.wait_for("Forward unconfirmed", timeout);
+    tui.writer.write_all(b"\rc").unwrap();
+    tui.wait_for("Forward saved · remote delivery queued", timeout);
+
+    let id = inspect_forward(&peer, &home.fingerprint());
+    eval_node(
+        &peer,
+        "remuda.cluster._peer_inbox_start = remuda._qa_forward_transport",
+    );
+    wait_for(
+        "mail reaches the actual remote To recipient",
+        timeout,
+        || {
+            let received = eval_node(
+                &home,
+                &format!(
+                    r#"
+            local agent = assert(remuda._butler_bus.agents.butler)
+            local mail = remuda._butler_mail
+            local row = mail.operator_message(agent.id, {id:?})
+            assert(mail.operator_message({INBOX_TEST_OWNER:?},{GUARDED_GROUP_ROOT:?}).body == 'HOME_COLLISION-1')
+            if not row then return 'waiting' end
+            assert(row.body == 'Forward evidence\n\nPEER_FORWARD_ORIGINAL-1')
+            return 'received'
+            "#
+                ),
+            );
+            received == "received"
+        },
+    );
+    wait_for(
+        "source observes remote recipient acknowledgement",
+        timeout,
+        || {
+            eval_node(&peer, &format!(
+            "local _, status = next(remuda._butler_group_peer.delivery_states({id:?})[{:?}]); return status or 'queued'",
+            home.fingerprint(),
+        )) == "accepted"
+        },
+    );
+}
+
+fn tui_select(tui: &mut RemoteTui, label: &str) {
+    let screen = tui.screen_text();
+    let lines = screen.lines().collect::<Vec<_>>();
+    let selected = lines.iter().position(|line| line.starts_with('›')).unwrap();
+    let target = lines
+        .iter()
+        .position(|line| line.contains(label) && (line.starts_with(' ') || line.starts_with('›')))
+        .unwrap();
+    let key: &[u8] = if selected < target {
+        b"\x1b[B"
+    } else {
+        b"\x1b[A"
+    };
+    for _ in 0..selected.abs_diff(target) {
+        tui.writer.write_all(key).unwrap();
+    }
+}
+
+fn inspect_forward(peer: &Node, home: &str) -> String {
+    eval_node(
+        peer,
+        &format!(
+            r#"
+        local cfg = remuda._butler_operator_mail_config
+        local mail, db = cfg.mail, cfg.simple.db
+        local owner, original = {INBOX_TEST_OWNER:?}, {GUARDED_GROUP_ROOT:?}
+        local body = 'Forward evidence\n\nPEER_FORWARD_ORIGINAL-1'
+        local rows = assert(db:query('SELECT message_id FROM simple_messages WHERE body=?', {{body}}))
+        assert(#rows == 1 and remuda._qa_forward_calls == 1)
+        local id = rows[1].message_id
+        local envelope = remuda.json.decode(assert(mail.operator_message(owner, id)).envelope)
+        assert(envelope.forward_of == original and not envelope.in_reply_to)
+        assert(#envelope.to == 1 and envelope.to[1].host == 'cluster:' .. {home:?})
+        assert(#envelope.cc == 1 and envelope.cc[1].host == 'local')
+        assert(mail.operator_message(remuda._butler_bus.agents.butler.id, id).body == body)
+        assert(mail.operator_message(owner, original).body == 'PEER_FORWARD_ORIGINAL-1')
+        assert(assert(db:query('SELECT count(*) AS n FROM operator_requests'))[1].n == 1)
+        local jobs = cfg.simple.store.peer_group_outcomes(db, id)
+        assert(#jobs == 1 and not jobs[1].ack)
+        return id
+        "#
+        ),
+    )
+}
+
+#[test]
+#[ignore = "requires the real Butler mod in REMUDA_BUTLER_MAIL_TEST_REPO"]
+fn selected_guarded_group_reply_has_one_recipient_and_read_only_confirmation() {
+    let repo = PathBuf::from(std::env::var_os("REMUDA_BUTLER_MAIL_TEST_REPO").unwrap());
+    let home = operator_node("selected-group-home");
+    let peer = operator_node("selected-group-peer");
+    admit_pair(&home, &peer);
+    point_client_at(&home, &peer, &Listener::start(&peer));
+    point_client_at(&peer, &home, &Listener::start(&home));
+    boot_paired_inline_butler(&home, &repo, "sleep 120");
+    boot_paired_inline_butler(&peer, &repo, "sleep 120");
+    seed_group_reply(&home, &peer);
+    let before = sqlite_state(&home);
+    let result = eval_node(
+        &home,
+        &format!(
+            r#"
+        local cfg=assert(remuda._butler_managed_threads_config)
+        local store,db=cfg.simple.store,cfg.simple.db
+        local authority=cfg.peer.cluster_nodes()
+        local owner=remuda._butler_operator_inbox.configured_owner()
+        local agent=assert(remuda._butler_bus.agents.butler)
+        local target={{source=authority,operator_id=owner.id,thread_id={GUARDED_GROUP_ROOT:?},message_id={GUARDED_GROUP_ROOT:?}}}
+        local recipient={{session=agent.session_name,instance_id=agent.instance_id,role="to"}}
+        local selected=assert(remuda._butler_managed_threads).guarded_reply
+        local ready=selected(owner,target,{{mode="prepare_selected",recipient=recipient}})
+        assert(ready.selected_group=="ready", remuda.json.encode(ready))
+        assert(#remuda.json.decode(ready.audience)[3]==1)
+        local ack=remuda._qa_group_ack
+        assert(store.finish_peer_group(db,remuda._qa_group_invitation,ack.node,remuda.json.encode(ack)))
+        local remote={{session=ack.recipients[1].session,instance_id=ack.recipients[1].instance_id,node=ack.node,role="to"}}
+        local other=selected(owner,target,{{mode="prepare_selected",recipient=remote}})
+        assert(other.selected_group=="ready" and other.audience~=ready.audience)
+        local switched=selected(owner,target,{{mode="submit_selected",recipient=remote,
+          audience=ready.audience,text="selected group reply"}},"wrong-audience")
+        assert(switched.selected_group=="stale", remuda.json.encode(switched))
+        local removed={{session="historical-recipient",instance_id="retired",role="to"}}
+        assert(selected(owner,target,{{mode="prepare_selected",recipient=removed}}).selected_group=="read_only")
+        local bad_target={{source=ack.node,operator_id=owner.id,thread_id=target.thread_id,message_id=target.message_id}}
+        assert(selected(owner,bad_target,{{mode="prepare_selected",recipient=recipient}}).selected_group=="read_only")
+        local before=assert(db:query("SELECT count(*) AS count FROM simple_inbox"))[1].count
+        local action={{mode="confirm_selected",recipient=recipient,audience=ready.audience,text="selected group reply"}}
+        assert(selected(owner,target,action,"selected-id").selected_group=="unconfirmed")
+        assert(assert(db:query("SELECT count(*) AS count FROM simple_inbox"))[1].count==before)
+        action.mode="submit_selected"
+        local stored=selected(owner,target,action,"selected-id")
+        assert(stored.selected_group=="confirmed",remuda.json.encode(stored))
+        assert(selected(owner,target,action,"selected-id").message_id==stored.message_id)
+        action.mode="confirm_selected"
+        assert(selected(owner,target,action,"selected-id").message_id==stored.message_id)
+        local all=selected(owner,target,{{mode="prepare"}})
+        assert(all.group=="ready")
+        assert(selected(owner,target,{{mode="confirm",audience=all.audience,text=action.text}},
+          "selected-id").group=="unconfirmed")
+        action.recipient=remote
+        assert(selected(owner,target,action,"selected-id").selected_group=="unconfirmed")
+        action.recipient=recipient
+        action.text="another body"
+        assert(selected(owner,target,action,"selected-id").selected_group=="unconfirmed")
+        local rows=assert(db:query("SELECT envelope,delivery FROM readable_inbox WHERE message_id=?",{{stored.message_id}}))
+        assert(#rows==2)
+        for _, row in ipairs(rows) do
+          local sent=remuda.json.decode(row.envelope)
+          assert(sent.in_reply_to==target.message_id and #sent.to==1 and #(sent.cc or {{}})==0)
+          assert(sent.to[1].instance_id==recipient.instance_id)
+        end
+        assert(assert(db:query("SELECT count(*) AS count FROM peer_group_outbox WHERE message_id=?",{{stored.message_id}}))[1].count==0)
+        local subset={{mode="selected_subset",recipients={{recipient,remote}},intent={{mode="prepare"}}}}
+        local preview=selected(owner,target,subset)
+        assert(preview.selected_group=="ready" and #remuda.json.decode(preview.audience)[3]==2)
+        subset.intent={{mode="submit",audience=ready.audience,text="subset reply"}}
+        assert(selected(owner,target,subset,"subset-id").selected_group=="stale")
+        subset.intent.audience=preview.audience
+        local saved=selected(owner,target,subset,"subset-id")
+        assert(saved.selected_group=="confirmed",remuda.json.encode(saved))
+        assert(selected(owner,target,subset,"subset-id").message_id==saved.message_id)
+        subset.intent.mode="confirm"
+        assert(selected(owner,target,subset,"subset-id").message_id==saved.message_id)
+        subset.recipients[2]=removed
+        assert(selected(owner,target,subset,"subset-id").selected_group=="unconfirmed")
+        subset.intent={{mode="prepare"}}
+        assert(selected(owner,target,subset).selected_group=="read_only")
+        assert(assert(db:query("SELECT count(*) AS count FROM peer_group_outbox WHERE message_id=?",{{saved.message_id}}))[1].count==1)
+        assert(assert(store.managed_thread(db, authority.."/"..target.thread_id)).revision==1)
+        return 'exact'
+    "#
+        ),
+    );
+    assert_eq!(result, "exact");
+    let after = sqlite_state(&home);
+    let before: serde_json::Value = serde_json::from_str(&before).unwrap();
+    let after: serde_json::Value = serde_json::from_str(&after).unwrap();
+    assert_eq!(before["receipts"], after["receipts"]);
+    for row in before["rows"].as_array().unwrap() {
+        assert!(after["rows"].as_array().unwrap().contains(row));
+    }
+}
+
+#[test]
+#[ignore = "requires the real Butler mod in REMUDA_BUTLER_MAIL_TEST_REPO"]
+fn guarded_removal_confirms_the_exact_request_after_response_loss() {
+    use remuda::workspace::inbox::{GroupRemoval, NativeInbox, RemovalOutcome};
+    use remuda_core::workspace::inbox::{
+        GroupRecipient, GroupReplyTarget, RecipientRole, ThreadRemovalIntent,
+    };
+
+    let repo = PathBuf::from(std::env::var_os("REMUDA_BUTLER_MAIL_TEST_REPO").unwrap());
+    let authority = operator_node("guarded-remove-origin");
+    let peer = operator_node("guarded-remove-peer");
+    admit_pair(&authority, &peer);
+    point_client_at(&authority, &peer, &Listener::start(&peer));
+    point_client_at(&peer, &authority, &Listener::start(&authority));
+    boot_paired_inline_butler(&authority, &repo, "sleep 120");
+    boot_paired_inline_butler(&peer, &repo, "sleep 120");
+    seed_group_reply(&authority, &peer);
+    let target = GroupReplyTarget {
+        source: authority.fingerprint(),
+        operator_id: INBOX_TEST_OWNER.into(),
+        thread_id: GUARDED_GROUP_ROOT.into(),
+        message_id: GUARDED_GROUP_ROOT.into(),
+    };
+    let peer_instance = eval_node(
+        &peer,
+        "return assert(remuda._butler_bus.agents.butler).instance_id",
+    );
+    let intent = ThreadRemovalIntent {
+        revision: 1,
+        pending: true,
+        recipient: GroupRecipient {
+            role: RecipientRole::To,
+            session: "butler".into(),
+            node: Some(peer.fingerprint()),
+            instance_id: peer_instance,
+        },
+    };
+    let reviewed = GroupRemoval::review(target.clone(), intent.clone()).unwrap();
+    let socket = remuda::daemon::socket_path_in(&authority.runtime, &authority.name);
+    let native = NativeInbox::new(&socket);
+    assert!(matches!(
+        reviewed.confirm(&native),
+        RemovalOutcome::Unconfirmed
+    ));
+    let before = sqlite_state(&authority);
+    eval_node(
+        &authority,
+        r#"
+        local cfg=remuda._butler_managed_threads_config
+        local ack=remuda._qa_group_ack
+        assert(cfg.simple.store.finish_peer_group(cfg.simple.db,remuda._qa_group_invitation,
+          ack.node,remuda.json.encode(ack)))
+        return 'active'
+        "#,
+    );
+    assert!(matches!(reviewed.submit(&native), RemovalOutcome::Stale));
+
+    let active_intent = ThreadRemovalIntent {
+        pending: false,
+        ..intent
+    };
+    let exact = GroupRemoval::review(target.clone(), active_intent.clone()).unwrap();
+    eval_node(
+        &authority,
+        r#"
+        local hook=remuda._butler_paired_inbox
+        remuda._qa_remove_submits=0
+        remuda._butler_paired_inbox=function(request,...)
+          local result=hook(request,...)
+          if request.kind=='guarded_thread_remove' and request.action.mode=='submit' then
+            remuda._qa_remove_submits=remuda._qa_remove_submits+1
+            if result.removal=='committed' then error('isolated lost removal response',0) end
+          end
+          return result
+        end
+        return 'ok'
+        "#,
+    );
+    assert!(matches!(exact.submit(&native), RemovalOutcome::Unconfirmed));
+    assert!(matches!(
+        exact.confirm(&NativeInbox::new(&socket)),
+        RemovalOutcome::Committed { revision: 2 }
+    ));
+    let unrelated = GroupRemoval::review(target, active_intent).unwrap();
+    assert!(matches!(
+        unrelated.confirm(&native),
+        RemovalOutcome::Unconfirmed
+    ));
+    assert_eq!(sqlite_state(&authority), before);
+    assert_eq!(
+        eval_node(&authority, "return tostring(remuda._qa_remove_submits)"),
+        "1"
+    );
+    assert_removed_from_roster(&authority, &peer, &native);
+}
+
+fn assert_removed_from_roster(
+    authority: &Node,
+    peer: &Node,
+    native: &remuda::workspace::inbox::NativeInbox,
+) {
+    use remuda::workspace::inbox::InboxSource;
+    use remuda_core::workspace::inbox::InboxOp;
+
+    let source = InboxSource::local(authority.fingerprint());
+    let removed = remuda::workspace::inbox::Request::Group(InboxOp::ThreadRoster {
+        message_id: GUARDED_GROUP_ROOT.into(),
+    })
+    .read_at(native, &source, None)
+    .unwrap_or_else(|error| panic!("{}", error.message));
+    let remuda::workspace::inbox::Reply::ThreadRoster(roster) = removed else {
+        panic!("expected exact roster");
+    };
+    assert_eq!(roster.revision, 2);
+    assert!(roster
+        .members
+        .iter()
+        .all(|member| member.node != Some(peer.fingerprint())));
+}
+
+#[test]
+#[ignore = "one isolated unclustered Node with real Butler"]
+fn shared_new_chat_uses_one_default_source_on_a_standalone_node() {
+    use remuda::workspace::inbox::{NativeInbox, Reply, Request as MailRequest};
+    use remuda_core::workspace::{
+        cluster_inbox::STANDALONE_INBOX,
+        inbox::{GroupRecipient, InboxOp, RecipientRole},
+    };
+    let repo = PathBuf::from(std::env::var_os("REMUDA_BUTLER_MAIL_TEST_REPO").unwrap());
+    let standalone = Node::start_fixture(
+        "one-inbox-new-chat",
+        PathBuf::from(env!("CARGO_BIN_EXE_remuda")),
+        vec![(
+            "REMUDA_BUTLER_OPERATOR_MAILBOX_ID".into(),
+            INBOX_TEST_OWNER.into(),
+        )],
+        None,
+        false,
+    );
+    let instance = boot_group_butler(&standalone, &repo);
+    let request = MailRequest::Group(InboxOp::SendMany {
+        subject: None,
+        recipients: vec![GroupRecipient {
+            node: None,
+            session: "butler".into(),
+            instance_id: instance,
+            role: RecipientRole::To,
+        }],
+        text: "A new chat on one source".into(),
+    });
+    let native = NativeInbox::new(&remuda::daemon::socket_path_in(
+        &standalone.runtime,
+        &standalone.name,
+    ));
+    let prepared = request
+        .prepare_chat(&native)
+        .unwrap_or_else(|error| panic!("{}", error.message));
+    assert_eq!(prepared.source().destination(), STANDALONE_INBOX);
+    let Reply::Sent { message_id, queued } = prepared
+        .execute(&native)
+        .unwrap_or_else(|error| panic!("{}", error.message))
+    else {
+        panic!("expected committed root")
+    };
+    assert!(!queued && group_butler_row(&standalone, &message_id).is_object());
+    println!(
+        "The same New Chat preparation used the standalone default mailbox as a single source"
+    );
+}
+
+#[test]
+#[ignore = "requires two isolated Nodes and the real Butler mod"]
+fn guarded_topic_and_new_chat_reconcile_only_the_exact_root() {
+    use remuda::workspace::inbox::{InboxSource, NativeInbox, Reply, Request, TopicRoster};
+    use remuda_core::workspace::inbox::{GroupRecipient, InboxOp};
+
+    let repo = PathBuf::from(std::env::var_os("REMUDA_BUTLER_MAIL_TEST_REPO").unwrap());
+    let home = operator_node("compose-home");
+    let origin = operator_node("compose-origin");
+    admit_pair(&home, &origin);
+    point_client_at(&home, &origin, &Listener::start(&origin));
+    point_client_at(&origin, &home, &Listener::start(&home));
+    boot_paired_inline_butler(&home, &repo, "sleep 120");
+    boot_paired_inline_butler(&origin, &repo, "sleep 120");
+    inbox_seed(&home, "COLLIDING_PARENT", 1, false);
+    seed_group_reply(&origin, &home);
+    let before = [sqlite_state(&home), sqlite_state(&origin)];
+    let native = || NativeInbox::new(&remuda::daemon::socket_path_in(&home.runtime, &home.name));
+    let inbox = native();
+    let source = InboxSource::local(origin.fingerprint());
+    let read_roster = || {
+        let request = Request::Group(InboxOp::ThreadRoster {
+            message_id: GUARDED_GROUP_ROOT.into(),
+        });
+        match request
+            .read_at(&inbox, &source, None)
+            .unwrap_or_else(|e| panic!("{}", e.message))
+        {
+            Reply::ThreadRoster(roster) => TopicRoster {
+                parent_id: GUARDED_GROUP_ROOT.into(),
+                revision: roster.revision,
+                active: roster.active_group_recipients(source.destination()),
+            },
+            _ => panic!("expected the remote source roster"),
+        }
+    };
+    let request = |subject: &str, body: &str, recipients: Vec<GroupRecipient>| {
+        Request::Group(InboxOp::SendMany {
+            subject: Some(subject.into()),
+            text: body.into(),
+            recipients,
+        })
+    };
+    let topic = |roster: TopicRoster| {
+        request("Exact topic", "Independent root", roster.active.clone())
+            .scoped(source.clone(), None)
+            .unwrap_or_else(|e| panic!("{}", e.message))
+            .prepare_composition(&inbox, Some(roster))
+            .unwrap_or_else(|e| panic!("{}", e.message))
+    };
+    let initial = read_roster();
+    assert_eq!(initial.active.len(), 1);
+    let stale = topic(initial.clone());
+    assert_eq!([sqlite_state(&home), sqlite_state(&origin)], before);
+    activate_topic_member_and_lose_response(&origin);
+    let after_accept = read_roster();
+    assert_eq!(initial.revision, after_accept.revision);
+    assert_eq!(after_accept.active.len(), 2);
+    let error = stale
+        .submit_composition(&inbox)
+        .err()
+        .expect("same revision alone cannot approve");
+    assert!(!error.uncertain && error.message.contains("participants changed"));
+    assert_eq!([sqlite_state(&home), sqlite_state(&origin)], before);
+    let exact = topic(after_accept.clone());
+    assert!(exact.confirm_composition(&inbox).is_err());
+    assert!(exact.submit_composition(&inbox).err().unwrap().uncertain);
+    let Reply::Sent { message_id, .. } = exact
+        .confirm_composition(&native())
+        .unwrap_or_else(|e| panic!("{}", e.message))
+    else {
+        panic!("the original source must confirm once");
+    };
+    wait_for("remote topic reaches Home", Duration::from_secs(8), || {
+        group_butler_row(&home, &message_id).is_object()
+    });
+    let delivered = group_butler_row(&origin, &message_id);
+    assert!(delivered.is_object());
+    let root_check = format!(
+        r#"
+      local cfg=remuda._butler_operator_mail_config
+      local row=assert(cfg.mail.operator_message({INBOX_TEST_OWNER:?}, {message_id:?}))
+      local envelope=remuda.json.decode(row.envelope)
+      assert(envelope.subject=='Exact topic' and row.body=='Independent root')
+      assert(envelope.in_reply_to==nil and envelope.thread_scope==nil and #envelope.to==2)
+      return 'exact root'
+    "#
+    );
+    assert_eq!(eval_node(&origin, &root_check), "exact root");
+    assert_eq!(
+        eval_node(&origin, "return tostring(remuda._qa_compose_writes)"),
+        "1"
+    );
+
+    assert_exact_new_chat(&home, &origin, &inbox, source);
+}
+
+fn activate_topic_member_and_lose_response(origin: &Node) {
+    eval_node(
+        origin,
+        r#"
+      local cfg=remuda._butler_managed_threads_config
+      local ack=remuda._qa_group_ack
+      assert(cfg.simple.store.finish_peer_group(cfg.simple.db,remuda._qa_group_invitation,
+        ack.node,remuda.json.encode(ack)))
+      local handler=remuda._butler_paired_inbox
+      remuda._qa_compose_writes=0
+      remuda._butler_paired_inbox=function(request,...)
+        local result=handler(request,...)
+        if request.kind=='scoped_compose' and request.action.mode=='submit' and result.compose=='committed' then
+          remuda._qa_compose_writes=remuda._qa_compose_writes+1
+          error('simulated lost compose response',0)
+        end
+        return result
+      end
+      return 'active'
+    "#,
+    );
+}
+
+fn assert_exact_new_chat(
+    home: &Node,
+    origin: &Node,
+    inbox: &remuda::workspace::inbox::NativeInbox,
+    source: remuda::workspace::inbox::InboxSource,
+) {
+    use remuda::workspace::inbox::{InboxSource, NativeInbox, Reply, Request};
+    use remuda_core::workspace::inbox::{GroupRecipient, InboxOp, RecipientRole};
+
+    let request = |subject: &str, body: &str, recipients: Vec<GroupRecipient>| {
+        Request::Group(InboxOp::SendMany {
+            subject: Some(subject.into()),
+            text: body.into(),
+            recipients,
+        })
+    };
+    let native = || NativeInbox::new(&remuda::daemon::socket_path_in(&home.runtime, &home.name));
+    let default = InboxSource::local(home.fingerprint());
+    let group = vec![GroupRecipient {
+        node: None,
+        session: "butler".into(),
+        role: RecipientRole::To,
+        instance_id: eval_node(
+            home,
+            "return assert(remuda._butler_bus.agents.butler).instance_id",
+        ),
+    }];
+    let compose = |body: &str, recipients: Vec<GroupRecipient>, source: InboxSource| {
+        request("Default new chat", body, recipients)
+            .scoped_with_request_id(source, None, "exact-new-chat".into())
+            .unwrap_or_else(|e| panic!("{}", e.message))
+            .prepare_composition(inbox, None)
+            .unwrap_or_else(|e| panic!("{}", e.message))
+    };
+    let chat = compose("exact draft", group.clone(), default.clone());
+    let sent = chat
+        .submit_composition(inbox)
+        .unwrap_or_else(|e| panic!("{}", e.message));
+    let Reply::Sent { message_id, .. } = sent else {
+        panic!("expected an exact New Chat root");
+    };
+    let after = [sqlite_state(home), sqlite_state(origin)];
+    assert!(
+        matches!(chat.confirm_composition(&native()), Ok(Reply::Sent {message_id: saved, ..}) if saved == message_id)
+    );
+    assert!(compose("changed draft", group.clone(), default)
+        .confirm_composition(inbox)
+        .is_err());
+    assert!(compose("exact draft", group, source)
+        .confirm_composition(inbox)
+        .is_err());
+    assert_eq!([sqlite_state(home), sqlite_state(origin)], after);
+}
+
+#[test]
+#[ignore = "requires three isolated Nodes and the real Butler mod"]
+fn explicit_group_reply_preserves_roles_and_confirms_without_resending() {
+    use remuda::workspace::inbox::{InboxSource, NativeInbox, Reply, Request};
+    use remuda_core::workspace::inbox::{GroupRecipient, GroupReplyTarget, InboxOp, RecipientRole};
+
+    let repo = PathBuf::from(std::env::var_os("REMUDA_BUTLER_MAIL_TEST_REPO").unwrap());
+    let origin = operator_node("explicit-origin");
+    let recipient = operator_node("explicit-new-member");
+    let observer = operator_node("explicit-observer");
+    let nodes = [&origin, &recipient, &observer];
+    admit_nodes(&nodes);
+    let listeners = nodes.map(Listener::start);
+    for source in nodes {
+        for (destination, listener) in nodes.into_iter().zip(&listeners) {
+            if source.name != destination.name {
+                point_client_at(source, destination, listener);
+            }
+        }
+        boot_paired_inline_butler(source, &repo, "sleep 120");
+    }
+    seed_group_reply(&origin, &observer);
+    lose_explicit_reply_acknowledgement(&origin);
+    let recipient_at = |node: &Node, role| GroupRecipient {
+        session: "butler".into(),
+        instance_id: eval_node(
+            node,
+            "return assert(remuda._butler_bus.agents.butler).instance_id",
+        ),
+        node: Some(node.fingerprint()),
+        role,
+    };
+    let source = InboxSource::local(origin.fingerprint());
+    let target = GroupReplyTarget {
+        source: origin.fingerprint(),
+        operator_id: INBOX_TEST_OWNER.into(),
+        thread_id: GUARDED_GROUP_ROOT.into(),
+        message_id: GUARDED_GROUP_ROOT.into(),
+    };
+    let mut scoped = Request::Group(InboxOp::ThreadSend {
+        message_id: target.message_id.clone(),
+        text: "Only these To and CC recipients".into(),
+        recipients: vec![
+            recipient_at(&recipient, RecipientRole::To),
+            recipient_at(&observer, RecipientRole::Cc),
+        ],
+    })
+    .scoped(source, None)
+    .and_then(|request| request.guard_explicit_reply(target))
+    .unwrap_or_else(|error| panic!("{}", error.message));
+    let socket = remuda::daemon::socket_path_in(&origin.runtime, &origin.name);
+    let initial = NativeInbox::new(&socket);
+    assert!(scoped
+        .submit_explicit_reply(&initial)
+        .unwrap()
+        .is_err_and(|failure| failure.uncertain));
+    let committed = sqlite_state(&origin);
+    let Some(Ok(Reply::Sent {
+        message_id,
+        queued: false,
+    })) = scoped.submit_explicit_reply(&NativeInbox::new(&socket))
+    else {
+        panic!("the exact delivery record must reconcile the lost response");
+    };
+    assert_eq!(sqlite_state(&origin), committed);
+    wait_for("both explicit recipients", Duration::from_secs(12), || {
+        group_butler_row(&recipient, &message_id).is_object()
+            && group_butler_row(&observer, &message_id).is_object()
+    });
+    assert_eq!(
+        group_butler_row(&origin, &message_id),
+        serde_json::Value::Bool(false)
+    );
+    assert_eq!(
+        eval_node(&origin, "return tostring(remuda._qa_explicit_submits)"),
+        "1"
+    );
+}
+
+fn lose_explicit_reply_acknowledgement(origin: &Node) {
+    eval_node(
+        origin,
+        r#"
+        local hook=remuda._butler_paired_inbox
+        remuda._qa_explicit_submits=0
+        remuda._butler_paired_inbox=function(request,...)
+          local result=hook(request,...)
+          if request.kind=='guarded_group_reply' and request.action.mode=='explicit_recipients'
+              and request.action.intent.mode=='submit' then
+            remuda._qa_explicit_submits=remuda._qa_explicit_submits+1
+            if result.explicit_group=='confirmed' then error('isolated lost reply response',0) end
+          end
+          return result
+        end
+        return 'ok'
+        "#,
+    );
+}

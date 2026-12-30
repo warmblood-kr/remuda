@@ -50,11 +50,8 @@ fn stat(lua: &Lua, uri: &str) -> Result<Table, mlua::Result<VfsError>> {
 fn read(lua: &Lua, uri: &str) -> Result<mlua::LuaString, mlua::Result<VfsError>> {
     let store = VfsStore::open_default().map_err(Ok)?;
     let uri = store.parse_uri(uri).map_err(Ok)?;
-    let index = store.load_index().map_err(Ok)?;
-    let entry = index
-        .live(&uri.path)
-        .ok_or_else(|| Ok(not_found(&uri.path)))?;
-    let bytes = store.read_blob(&entry.sha256).map_err(Ok)?;
+    use crate::drive::provider::{Builtin, ReadProvider};
+    let (_, bytes) = Builtin::local(&store).read(&uri.path).map_err(Ok)?;
     lua.create_string(bytes).map_err(Err)
 }
 

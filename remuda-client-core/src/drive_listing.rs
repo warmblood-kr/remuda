@@ -9,6 +9,9 @@ pub struct DriveEntry {
     pub is_directory: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub size: Option<u64>,
+    /// Unix seconds from the winning Drive revision. Unknown on older peers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mtime: Option<u64>,
 }
 
 impl DriveEntry {

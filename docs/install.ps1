@@ -172,8 +172,11 @@ try {
         $asset = "remuda-$version-$target.tar.gz"
     }
 
+    if ($env:REMUDA_UPDATE_PROGRESS -eq '1') { [Console]::Error.WriteLine('remuda-update-v1 download 0 ?') }
     Write-Host "install.ps1: fetching remuda $version ($channel, $target)"
     Fetch "$base/$asset" (Join-Path $tmp $asset)
+
+    if ($env:REMUDA_UPDATE_PROGRESS -eq '1') { [Console]::Error.WriteLine('remuda-update-v1 verifying') }
 
     # Exact string equality on the filename, not a regex match: the asset name
     # is full of dots, and `sha256sum ./*` writes a `./` prefix that a naive
@@ -194,6 +197,8 @@ try {
     if ($actual -ine $expected) {
         Die "checksum mismatch on $asset - refusing to install"
     }
+
+    if ($env:REMUDA_UPDATE_PROGRESS -eq '1') { [Console]::Error.WriteLine('remuda-update-v1 installing') }
 
     # `tar` has shipped in Windows since 1803, so there is no extra dependency
     # here and one asset shape serves every platform.

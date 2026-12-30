@@ -107,12 +107,15 @@ impl WorkspaceInboxOp {
                 | InboxOp::DirectReply { .. }
                 | InboxOp::GuardedGroupReply { .. }
                 | InboxOp::SendMany { .. }
+                | InboxOp::ScopedCompose { .. }
                 | InboxOp::ReplyMany { .. }
                 | InboxOp::Forward { .. }
+                | InboxOp::ScopedForward { .. }
                 | InboxOp::ThreadRoster { .. }
                 | InboxOp::ThreadSend { .. }
                 | InboxOp::ThreadAdmit { .. }
                 | InboxOp::ThreadRemove { .. }
+                | InboxOp::GuardedThreadRemove { .. }
                 | InboxOp::History {
                     session: Some(_),
                     instance_id: Some(_),

@@ -54,6 +54,14 @@ impl Inbox for NativeInbox {
         crate::drive::attachment::store(name, bytes)
     }
 
+    fn prepare_attachment(
+        &self,
+        name: &str,
+        bytes: &[u8],
+    ) -> Result<AttachmentPublication, String> {
+        crate::drive::attachment::prepare(name, bytes)
+    }
+
     fn request(&self, command: InboxOp) -> io::Result<Response> {
         self.local_request(&DaemonRequest::LocalOperatorInbox(command))
     }

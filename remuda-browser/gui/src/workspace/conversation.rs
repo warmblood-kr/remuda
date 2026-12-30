@@ -242,7 +242,7 @@ struct Conversation {
     pending_write: Option<ScopedRequest>,
     preparing_send: Option<PreparingSend>,
     attachments: Vec<attachments::Attachment>,
-    attachment_pending: bool,
+    upload: attachments::Upload,
 }
 
 impl Conversation {
@@ -288,7 +288,7 @@ impl Conversation {
             pending: self.pending_write.is_some() || self.preparing_send.is_some(),
             group: self.group.is_some(),
             attachments: !self.attachments.is_empty(),
-            attachment_pending: self.attachment_pending,
+            attachment_pending: self.upload.blocks_send(),
         }
     }
 }
@@ -606,8 +606,8 @@ impl WorkspaceConversation {
                         Err(error) => ConversationReply::Mail(request, None, Err(error)),
                     }
                 }
-                ConversationRequest::ScopedMail(request) => {
-                    let result = request.execute(&*inbox);
+                ConversationRequest::ScopedMail(mut request) => {
+                    let result = request.submit_forward(&*inbox, true);
                     ConversationReply::Mail(
                         request.request().clone(),
                         Some(Box::new(request)),
@@ -876,7 +876,7 @@ impl WorkspaceConversation {
                                 && conversation.preparing_send.is_none()
                                 && conversation.group.is_none()
                                 && conversation.attachments.is_empty()
-                                && !conversation.attachment_pending
+                                && !conversation.upload.blocks_send()
                                 && conversation.reply_to.is_none()
                                 && conversation.editor.read(cx).value().is_empty();
                             if conversation
@@ -1031,7 +1031,7 @@ impl Conversation {
             pending_write: None,
             preparing_send: None,
             attachments: Vec::new(),
-            attachment_pending: false,
+            upload: attachments::Upload::Idle,
         }
     }
 
@@ -1179,6 +1179,7 @@ impl Conversation {
         }
         match result {
             Ok(inbox::Reply::Page(_)) => return false,
+            Ok(inbox::Reply::ParticipantRemoved) => {}
             Ok(inbox::Reply::ThreadRoster(roster)) => {
                 if request.is_write() {
                     self.pending_write = None;
@@ -2620,7 +2621,7 @@ impl LocalGui {
             attachments::message_text(state.editor.read(cx).value().as_ref(), &state.attachments);
         if state.unconfirmed
             || state.preparing_send.is_some()
-            || state.attachment_pending
+            || state.upload.blocks_send()
             || (new_topic && state.group.is_none())
             || (state.timeline.thread_id.is_some()
                 && state.timeline.page.is_none()
@@ -3001,22 +3002,21 @@ impl LocalGui {
                     }))
                     .when_some(state.pending_write.as_ref(), |pane, pending| {
                         let pending = pending.clone();
+                        let label = if pending.uses_forward_confirmation() {
+                            "Check Forward status"
+                        } else {
+                            "Retry original message"
+                        };
                         pane.child(
-                            action_button(
-                                "conversation-retry-send",
-                                "Retry original message",
-                                false,
-                            )
-                            .disabled(busy || !current)
-                            .on_click(cx.listener(
-                                move |this, _, window, cx| {
+                            action_button("conversation-retry-send", label, false)
+                                .disabled(busy || !current)
+                                .on_click(cx.listener(move |this, _, window, cx| {
                                     this.dispatch_conversation(
                                         ConversationRequest::ScopedMail(pending.clone()),
                                         window,
                                         cx,
                                     );
-                                },
-                            )),
+                                })),
                         )
                     })
                     .when(state.unconfirmed && state.pending_write.is_none(), |pane| {
@@ -3130,7 +3130,7 @@ impl LocalGui {
                 !may_send
                     || disabled
                     || state.unconfirmed
-                    || state.attachment_pending
+                    || state.upload.blocks_send()
                     || group.is_some_and(|group| !group.ready(cx)),
             )
             .on_click(cx.listener(|this, _, window, cx| this.send_conversation(window, cx)));
@@ -3170,6 +3170,31 @@ impl LocalGui {
                         .child(label),
                 )
             })
+            .map(|composer| match &state.upload {
+                attachments::Upload::Local(item, _) => {
+                    composer.child(self.local_attachment(item, cx))
+                }
+                _ => composer,
+            })
+            .when(
+                matches!(state.upload, attachments::Upload::Failed),
+                |composer| {
+                    composer.child(
+                        action_button(
+                            "conversation-dismiss-failed-attachment",
+                            "Attachment failed · Remove from draft",
+                            false,
+                        )
+                        .on_click(cx.listener(|gui, _, _, cx| {
+                            if let Some(state) = gui.conversation_state_mut() {
+                                state.upload = attachments::Upload::Idle;
+                                state.notice = None;
+                                cx.notify();
+                            }
+                        })),
+                    )
+                },
+            )
             .when(!state.attachments.is_empty(), |composer| {
                 composer.child(self.conversation_attachments(state, cx))
             })
@@ -3182,7 +3207,7 @@ impl LocalGui {
                     .min_w_0()
                     .when(self.conversation.can_attach_files(), |row| {
                         row.child(self.conversation_attachment_button(
-                            disabled || state.attachment_pending || state.unconfirmed,
+                            disabled || state.upload.blocks_send() || state.unconfirmed,
                             cx,
                         ))
                     })
