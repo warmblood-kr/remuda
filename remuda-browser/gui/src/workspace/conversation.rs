@@ -3170,22 +3170,31 @@ impl LocalGui {
                         .child(label),
                 )
             })
-            .when(state.upload == attachments::Upload::Failed, |composer| {
-                composer.child(
-                    action_button(
-                        "conversation-dismiss-failed-attachment",
-                        "Attachment failed · Remove from draft",
-                        false,
-                    )
-                    .on_click(cx.listener(|gui, _, _, cx| {
-                        if let Some(state) = gui.conversation_state_mut() {
-                            state.upload = attachments::Upload::Idle;
-                            state.notice = None;
-                            cx.notify();
-                        }
-                    })),
-                )
+            .map(|composer| match &state.upload {
+                attachments::Upload::Local(item, _) => {
+                    composer.child(self.local_attachment(item, cx))
+                }
+                _ => composer,
             })
+            .when(
+                matches!(state.upload, attachments::Upload::Failed),
+                |composer| {
+                    composer.child(
+                        action_button(
+                            "conversation-dismiss-failed-attachment",
+                            "Attachment failed · Remove from draft",
+                            false,
+                        )
+                        .on_click(cx.listener(|gui, _, _, cx| {
+                            if let Some(state) = gui.conversation_state_mut() {
+                                state.upload = attachments::Upload::Idle;
+                                state.notice = None;
+                                cx.notify();
+                            }
+                        })),
+                    )
+                },
+            )
             .when(!state.attachments.is_empty(), |composer| {
                 composer.child(self.conversation_attachments(state, cx))
             })

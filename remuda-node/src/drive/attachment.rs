@@ -5,6 +5,7 @@ use super::{
     store::{sha256_hex, VfsError, VfsStore},
 };
 use crate::document::delivery::wire::{decode_reply, Reply};
+use remuda_client_core::inbox::AttachmentPublication;
 use remuda_core::{
     drive::{VfsEntry, VfsUri, ATTACHMENT_DIRECTORY},
     protocol::{Request, WorkspaceDocumentOp},
@@ -15,6 +16,15 @@ pub const MAX_BYTES: usize = 16 * 1024 * 1024;
 const SHARE_TIMEOUT: Duration = Duration::from_secs(20);
 
 pub fn store(name: &str, bytes: &[u8]) -> Result<String, String> {
+    match prepare(name, bytes)? {
+        AttachmentPublication::Ready(uri) => Ok(uri),
+        AttachmentPublication::Local { .. } => Err(UNCONFIRMED.into()),
+    }
+}
+
+const UNCONFIRMED: &str = "No other Drive node confirmed a copy. Saved locally, no link attached. Retry when another node can read from this device.";
+
+pub fn prepare(name: &str, bytes: &[u8]) -> Result<AttachmentPublication, String> {
     if bytes.len() > MAX_BYTES {
         return Err("Attachments can be at most 16 MiB.".into());
     }
@@ -32,9 +42,57 @@ pub fn store(name: &str, bytes: &[u8]) -> Result<String, String> {
     .map_err(|error| error.to_string())?;
     let notified = replication::push_entries(std::slice::from_ref(&entry));
     if minimum_copies > 1 && !confirm_shared_copy(&entry, &uri, &notified) {
-        return Err("No other Drive node confirmed a copy. Saved locally, no link attached. Retry when another node can read from this device.".into());
+        let link = uri.clone();
+        let retry = Box::new(move || {
+            let current = replication::members().map_err(|error| error.to_string())?;
+            retry_share(
+                &store,
+                &current.self_fp,
+                &settings.cluster_name,
+                &entry,
+                || {
+                    let notified = replication::push_entries(std::slice::from_ref(&entry));
+                    confirm_shared_copy(&entry, &link, &notified)
+                },
+            )
+        });
+        return Ok(AttachmentPublication::Local { uri, retry });
     }
-    Ok(uri)
+    Ok(AttachmentPublication::Ready(uri))
+}
+
+// Reannounce only the exact locally verified entry. Never recreate a deleted
+// attachment or accept a changed node, root, or revision on retry.
+fn retry_share(
+    store: &VfsStore,
+    writer: &str,
+    root: &str,
+    entry: &VfsEntry,
+    confirm: impl FnOnce() -> bool,
+) -> Result<(), String> {
+    let current = || {
+        writer == entry.writer
+            && store
+                .settings()
+                .is_ok_and(|settings| settings.cluster_name == root)
+            && store
+                .live_entry(&entry.path)
+                .is_ok_and(|live| live.as_ref() == Some(entry))
+    };
+    let changed = "Attachment or Drive changed. Remove it and attach again.";
+    if !current() {
+        return Err(changed.into());
+    }
+    store
+        .verify_blob(&entry.sha256)
+        .map_err(|_| changed.to_owned())?;
+    if !confirm() {
+        return Err(UNCONFIRMED.into());
+    }
+    if !current() {
+        return Err(changed.into());
+    }
+    Ok(())
 }
 
 /// Read the first chunk on another node. A cold read fetches and verifies the
@@ -121,6 +179,33 @@ mod tests {
         assert_eq!(peer_deadline(first, end, 1), Some(end));
         assert_eq!(peer_deadline(end, end, 1), None);
         assert_eq!(peer_deadline(start, end, 1), Some(end));
+    }
+
+    #[test]
+    fn retry_confirms_the_original_revision_without_rewriting_or_resurrecting_it() {
+        let mut id = [0; 16];
+        getrandom::fill(&mut id).unwrap();
+        let dir = std::env::temp_dir().join(format!("remuda-retry-{}", sha256_hex(&id)));
+        let store = VfsStore::open_at(&dir).unwrap();
+        let root = store.settings().unwrap().cluster_name;
+        let (entry, _) = persist(&store, "a.txt", b"fixture", 2, "source").unwrap();
+        let retry = |ok| retry_share(&store, "source", &root, &entry, || ok);
+        assert!(retry_share(&store, "other", &root, &entry, || panic!()).is_err());
+        assert!(retry_share(&store, "source", "wrong", &entry, || panic!()).is_err());
+        assert_eq!(retry(false).unwrap_err(), UNCONFIRMED);
+        retry(true).unwrap();
+        assert_eq!(
+            store.live_entry(&entry.path).unwrap().as_ref(),
+            Some(&entry)
+        );
+        assert!(retry_share(&store, "source", &root, &entry, || {
+            store.delete(&entry.path, "source").unwrap();
+            true
+        })
+        .is_err());
+        assert!(retry(true).is_err());
+        assert!(store.live_entry(&entry.path).unwrap().is_none());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

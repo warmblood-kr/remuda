@@ -23,6 +23,15 @@ pub use remuda_core::workspace::inbox::{
     GroupRecipient, InboxRoutes, RecipientRole, ThreadMember, ThreadRoster, TopicRoster,
 };
 
+/// A local receipt is for the draft only. Retry checks the original revision
+/// and must succeed before the URI can enter an outgoing message.
+pub enum AttachmentPublication {
+    Ready(String),
+    Local { uri: String, retry: RetryShare },
+}
+
+pub type RetryShare = Box<dyn Fn() -> Result<(), String> + Send + Sync>;
+
 pub trait Inbox: Send + Sync {
     fn supports(&self, selection: &Selection) -> bool;
     /// Send an already scoped operation. Mailbox-wide queries have no live selection.
@@ -51,6 +60,15 @@ pub trait Inbox: Send + Sync {
 
     fn store_attachment(&self, _name: &str, _bytes: &[u8]) -> Result<String, String> {
         Err("This connection cannot upload Drive attachments.".into())
+    }
+
+    fn prepare_attachment(
+        &self,
+        name: &str,
+        bytes: &[u8],
+    ) -> Result<AttachmentPublication, String> {
+        self.store_attachment(name, bytes)
+            .map(AttachmentPublication::Ready)
     }
 
     /// Provisioned destinations. A successful scoped read establishes whether

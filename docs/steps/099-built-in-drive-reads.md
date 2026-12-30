@@ -24,7 +24,9 @@ by size, name or modification time.
   and an outage never dispatches to the default provider.
 - Multi-node attachment success requires a confirmed second copy. Reserve
   time for another candidate if the first stalls. A failed upload blocks
-  sending until removed. Confirmed links precede the message body.
+  sending until removed or confirmed. Keep a local receipt in the draft.
+  Retry the original version without another upload. Confirmed links
+  precede the message body.
 - Show local time for a known winning revision. Sort loaded siblings with
   directories first. Preserve pagination cursors and mark partial views.
 
@@ -35,10 +37,16 @@ in that order. The Browser fixture inspects the outgoing Inbox request.
 Four tests require separate daemon or document fixtures.
 
 ```text
-test result: ok. 247 passed; 0 failed; 0 ignored; 0 measured; 1938 filtered out; finished in 2.91s
-test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 21 filtered out; finished in 4.29s
-test result: ok. 98 passed; 0 failed; 4 ignored; 0 measured; 154 filtered out; finished in 5.15s
+test result: ok. 248 passed; 0 failed; 0 ignored; 0 measured; 1938 filtered out; finished in 2.82s
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 21 filtered out; finished in 4.32s
+test result: ok. 98 passed; 0 failed; 4 ignored; 0 measured; 154 filtered out; finished in 5.04s
 ```
+
+The loopback test reproduced the metadata-only case from PR #1161. The
+draft retained its URI. After listener recovery, retry preserved the version
+and the reader kept verified bytes after writer shutdown. Confirmation proves
+one peer held a copy at that time. Recipient authorization and eventual Inbox
+delivery are separate checks.
 
 External storage, delegation, startup trust and pinned reads remain simulated.
 No live agent receipt was measured. Reverting the change restores the previous
