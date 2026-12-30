@@ -1366,6 +1366,10 @@ fn full_index_message(report: &MergeReport) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::drive::provider::contract::{
+        mock::{actor, Fake},
+        read, Failure, Local, Provider,
+    };
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     static NEXT: AtomicUsize = AtomicUsize::new(0);
@@ -1542,6 +1546,178 @@ mod tests {
             VfsErrorKind::BadUri
         );
         assert!(!store.is_kept("../x"));
+    }
+
+    #[test]
+    fn builtin_repairs_missing_or_corrupt_content_only_when_allowed() {
+        use crate::drive::provider::{Builtin, ReadProvider};
+        let scratch = Scratch::new();
+        let store = scratch.store();
+        let entry = store.put("a.txt", b"approved", 2, "fixture").unwrap();
+        let path = store.blob_path(&entry.sha256).unwrap();
+        let cluster = Builtin::with_repair(&store, |store, entry| {
+            assert_eq!(entry.path, "a.txt");
+            store.import_blob(&entry.sha256, b"approved")?;
+            store.read_blob(&entry.sha256)
+        });
+        let local = Builtin::local(&store);
+        fs::remove_file(&path).unwrap();
+        assert_eq!(
+            local.read("a.txt").unwrap_err().kind,
+            VfsErrorKind::NotLocal
+        );
+        assert_eq!(
+            cluster.read("a.txt").unwrap(),
+            (entry.clone(), b"approved".to_vec())
+        );
+        fs::write(&path, b"wrong").unwrap();
+        assert_eq!(cluster.read("a.txt").unwrap().1, b"approved");
+        assert_eq!(local.read("a.txt").unwrap().1, b"approved");
+        assert_eq!(
+            cluster.read("missing").unwrap_err().kind,
+            VfsErrorKind::NotFound
+        );
+        let unavailable = Builtin::with_repair(&store, |_, _| {
+            Err(VfsError::new(VfsErrorKind::TimedOut, "offline"))
+        });
+        assert_eq!(unavailable.read("a.txt").unwrap().1, b"approved");
+        fs::remove_file(&path).unwrap();
+        assert_eq!(
+            unavailable.read("a.txt").unwrap_err().kind,
+            VfsErrorKind::TimedOut
+        );
+    }
+
+    #[test]
+    fn default_drive_baseline_is_local_and_preserves_conflicts() {
+        let scratch = Scratch::new();
+        let store = scratch.store();
+        let settings = store.settings().unwrap();
+        assert_eq!(settings, VfsSettings::default());
+        let path = store.parse_uri("remuda:///work/status.md").unwrap().path;
+        assert_eq!(path, "work/status.md");
+        assert_eq!(
+            store
+                .parse_uri("remuda://other/work/status.md")
+                .unwrap_err()
+                .kind,
+            VfsErrorKind::WrongCluster
+        );
+        assert_eq!(
+            store
+                .parse_uri("remuda:///work/../status.md")
+                .unwrap_err()
+                .kind,
+            VfsErrorKind::BadUri
+        );
+        assert!(store.live_entry(&path).unwrap().is_none());
+        let entry = store
+            .put(&path, b"v1", settings.default_replicas, "SHA256:a")
+            .unwrap();
+        assert_eq!(entry.replicas, 3);
+        assert_eq!(store.read_blob(&entry.sha256).unwrap(), b"v1");
+        assert_eq!(
+            store.put_new(&path, b"v2", 1, "SHA256:a").unwrap_err().kind,
+            VfsErrorKind::Exists
+        );
+        let merged = concurrent(&store);
+        assert_eq!(merged.conflicts.len(), 1);
+        assert_eq!(store.read_blob(&merged.sha256).unwrap(), b"theirs");
+        assert_eq!(
+            store.read_blob(&merged.conflicts[0].sha256).unwrap(),
+            b"mine"
+        );
+    }
+
+    #[test]
+    fn default_provider_uses_store_grant_and_native_errors() {
+        let scratch = Scratch::new();
+        let store = scratch.store();
+        let merged = concurrent(&store);
+        let local = Local {
+            store: &store,
+            grant: |_, _| true,
+        };
+        let denied = Local {
+            store: &store,
+            grant: |_, _| false,
+        };
+        let who = actor('A');
+        let uri = "remuda:///same.txt";
+        let pin = local.lookup(&who, uri, None).unwrap();
+        assert_eq!(store.live_entry("same.txt").unwrap().unwrap(), merged);
+        let mut cache = None;
+        assert_eq!(
+            read(&local, None, &who, uri, None, &mut cache).unwrap(),
+            b"theirs"
+        );
+        assert!(cache.is_none());
+        assert_eq!(
+            read(&denied, None, &who, uri, None, &mut cache),
+            Err(Failure::Denied)
+        );
+        for (bad, expected) in [
+            ("remuda://foreign/same.txt", VfsErrorKind::WrongCluster),
+            ("remuda:///../same.txt", VfsErrorKind::BadUri),
+            ("remuda:///missing", VfsErrorKind::NotFound),
+        ] {
+            assert_eq!(
+                read(&local, None, &who, bad, None, &mut cache),
+                Err(Failure::Backend(expected.code()))
+            );
+        }
+        assert_eq!(
+            read(&local, None, &who, uri, Some(&pin), &mut cache),
+            Err(Failure::VersionUnavailable)
+        );
+    }
+
+    #[test]
+    fn one_reader_switches_between_store_and_mock_without_fallback() {
+        let scratch = Scratch::new();
+        let store = scratch.store();
+        store
+            .put("work/status.md", b"cluster", 3, "SHA256:a")
+            .unwrap();
+        store
+            .put("work/local.md", b"local only", 3, "SHA256:a")
+            .unwrap();
+        let local = Local {
+            store: &store,
+            grant: |who, _| who.node == 'A',
+        };
+        let remote = Fake::new("D");
+        let who = actor('A');
+        let uri = "remuda:///work/status.md";
+        let mut cache = None;
+        assert_eq!(
+            read(&local, None, &who, uri, None, &mut cache).unwrap(),
+            b"cluster"
+        );
+        assert_eq!(
+            read(&local, Some(&remote), &who, uri, None, &mut cache).unwrap(),
+            b"first"
+        );
+        let pin = remote.lookup(&who, uri, None).unwrap();
+        assert_eq!(
+            read(&local, None, &who, uri, Some(&pin), &mut cache),
+            Err(Failure::VersionUnavailable)
+        );
+        assert_eq!(
+            read(
+                &local,
+                Some(&remote),
+                &who,
+                "remuda:///work/local.md",
+                None,
+                &mut cache
+            ),
+            Err(Failure::Denied)
+        );
+        assert_eq!(
+            read(&local, None, &who, uri, None, &mut cache).unwrap(),
+            b"cluster"
+        );
     }
 
     #[test]

@@ -194,12 +194,13 @@ impl DriveGrant {
                             name,
                             is_directory: true,
                             size: None,
+                            mtime: None,
                         })
                         .chain(
                             children
                                 .files
                                 .into_iter()
-                                .map(|entry| file_row(&entry.path, entry.size)),
+                                .map(|entry| file_row(&entry.path, entry.size, entry.mtime)),
                         ),
                 )
             }
@@ -207,7 +208,7 @@ impl DriveGrant {
                 self.document
                     .as_deref()
                     .and_then(|path| index.live(path))
-                    .map(|entry| file_row(&entry.path, entry.size))
+                    .map(|entry| file_row(&entry.path, entry.size, entry.mtime))
                     .into_iter(),
             ),
         };
@@ -279,12 +280,13 @@ fn descendant(dir: &str, path: &str) -> bool {
         .is_some_and(|suffix| suffix.starts_with('/'))
 }
 
-fn file_row(path: &str, size: u64) -> DriveEntry {
+fn file_row(path: &str, size: u64, mtime: u64) -> DriveEntry {
     DriveEntry {
         name: path.rsplit('/').next().unwrap_or(path).to_owned(),
         uri: VfsUri::format("", path),
         is_directory: false,
         size: Some(size),
+        mtime: (mtime != 0).then_some(mtime),
     }
 }
 
@@ -407,14 +409,10 @@ pub fn read_local_drive_evidence(
     if entry.size > max_bytes {
         return Err(DriveReadError::TooLarge);
     }
-    let bytes = match store.read_blob(&entry.sha256) {
-        Ok(bytes) => bytes,
-        Err(error) if matches!(error.kind, VfsErrorKind::NotLocal | VfsErrorKind::Corrupt) => {
-            replication::fetch_document_blob(&store, entry).map_err(blob_read_error)?
-        }
-        Err(_) => return Err(DriveReadError::Unavailable),
-    };
-    Ok(bytes)
+    use crate::drive::provider::{Builtin, ReadProvider};
+    Builtin::document(&store)
+        .load(entry)
+        .map_err(blob_read_error)
 }
 
 pub(super) fn read_local_chunk(
@@ -605,6 +603,7 @@ mod tests {
                 .entries
                 .insert(path.into(), entry(path.into(), deleted));
         }
+        index.entries.get_mut("readme.md").unwrap().mtime = 1700000000;
         let root = local.list_index(&index, Some(""), None).unwrap();
         assert!(root.directory.is_none());
         assert_eq!(
@@ -621,6 +620,10 @@ mod tests {
         )
         .unwrap();
         assert_eq!(legacy.size, None);
+        assert_eq!(legacy.mtime, None);
+        assert_eq!(root.entries[0].mtime, None);
+        assert_eq!(root.entries[1].mtime, Some(1700000000));
+        assert_eq!(file_row("old.md", 0, 0).mtime, None);
         assert!(!local.authorizes_document("remuda:///readme.md"));
     }
 

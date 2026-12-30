@@ -1262,23 +1262,39 @@ fn attachment_publisher_child() {
         "clipboard-image.png" => ATTACHMENT_IMAGE,
         _ => panic!("unknown attachment fixture"),
     };
-    let uri = remuda::drive::attachment::store(&name, bytes).expect("share attachment");
+    let uri = if let Some(dir) = std::env::var_os("REMUDA_TEST_ATTACHMENT_RETRY") {
+        let dir = PathBuf::from(dir);
+        let remuda_client_core::inbox::AttachmentPublication::Local { uri, retry } =
+            remuda::drive::attachment::prepare(&name, bytes).unwrap()
+        else {
+            panic!("writer is offline")
+        };
+        std::fs::write(dir.join("local"), &uri).unwrap();
+        wait_until("listener restored", Duration::from_secs(30), || {
+            dir.join("resume").exists()
+        });
+        retry().expect("confirm original attachment");
+        uri
+    } else {
+        remuda::drive::attachment::store(&name, bytes).expect("share attachment")
+    };
     println!("ATTACHMENT_URI={uri}");
 }
 
 fn publish_attachment(node: &Node, name: &str) -> Output {
+    attachment_command(node, name).output().unwrap()
+}
+
+fn attachment_command(node: &Node, name: &str) -> Command {
     let mut command = Command::new(std::env::current_exe().unwrap());
     node.env(&mut command);
+    command.env("REMUDA_TEST_ATTACHMENT_NAME", name).args([
+        "--exact",
+        "attachment_publisher_child",
+        "--ignored",
+        "--nocapture",
+    ]);
     command
-        .env("REMUDA_TEST_ATTACHMENT_NAME", name)
-        .args([
-            "--exact",
-            "attachment_publisher_child",
-            "--ignored",
-            "--nocapture",
-        ])
-        .output()
-        .unwrap()
 }
 
 #[test]
@@ -1315,10 +1331,22 @@ fn attachment_success_requires_a_copy_outside_the_writer() {
     );
     assert!(!reader.has_blob(&hash), "only the writer has the bytes");
 
-    // Retrying the upload with a functioning listener yields the same URI.
+    // Keep the Chat receipt across an outage and confirm without another put.
+    let child = attachment_command(&writer, "artifact.bin")
+        .env("REMUDA_TEST_ATTACHMENT_RETRY", &writer.root)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    wait_until("draft has local URI", Duration::from_secs(35), || {
+        std::fs::read_to_string(writer.root.join("local")).is_ok_and(|saved| saved == uri)
+    });
     writer.spawn_daemon();
     writer.enable_listener();
-    let output = successful(publish_attachment(&writer, "artifact.bin"), "attach file");
+    let version = writer.stat_json(&uri).unwrap()["version"].as_u64().unwrap();
+    std::fs::write(writer.root.join("resume"), b"ready").unwrap();
+    let output = successful(child.wait_with_output().unwrap(), "retry attachment");
+    assert_eq!(writer.stat_json(&uri).unwrap()["version"], version);
     assert!(output
         .lines()
         .any(|line| line == format!("ATTACHMENT_URI={uri}")));
